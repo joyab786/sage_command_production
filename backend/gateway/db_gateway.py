@@ -75,28 +75,68 @@ except ModuleNotFoundError:
     )
 
 
+import collections
+import threading
+
+class BoundedTombstoneSet:
+    """Thread-safe bounded tombstone set with FIFO eviction to prevent memory growth."""
+    def __init__(self, maxsize: int = 10000):
+        self.maxsize = maxsize
+        self._dict = collections.OrderedDict()
+        self._lock = threading.Lock()
+
+    def add(self, item):
+        with self._lock:
+            if item in self._dict:
+                self._dict.move_to_end(item)
+                return
+            if len(self._dict) >= self.maxsize:
+                self._dict.popitem(last=False)
+            self._dict[item] = None
+
+    def __contains__(self, item):
+        with self._lock:
+            return item in self._dict
+
+    def clear(self):
+        with self._lock:
+            self._dict.clear()
+
+    def __len__(self):
+        with self._lock:
+            return len(self._dict)
+
+
 class GatewayAPIException(Exception):
     """Exception carrying canonical Gateway error code, HTTP status, and safe description."""
     def __new__(cls, status_code: int = 500, code: GatewayErrorCode = None, message: str = "", *args, **kwargs):
-        if cls is GatewayAPIException and (status_code == 403 or code == GatewayErrorCode.AUTHORIZATION_DENIED):
-            return PermissionError.__new__(GatewayAuthorizationDeniedException)
+        if cls is GatewayAPIException and (status_code == 403 or (code and getattr(code, "value", str(code)) == "AUTHORIZATION_DENIED")):
+            return GatewayAuthorizationError(status_code=status_code, code=code, message=message, *args, **kwargs)
         return super().__new__(cls)
 
-    def __init__(self, status_code: int = 500, code: GatewayErrorCode = None, message: str = "", *args, **kwargs):
+    def __init__(self, status_code: int = 500, code: GatewayErrorCode = None, message: str = "", details: Optional[Any] = None, *args, **kwargs):
         self.status_code = status_code
         self.code = code
         self.message = message
-        self.details = kwargs.get("details")
+        self.details = details or kwargs.get("details")
         super().__init__(message)
 
 
-class GatewayAuthorizationDeniedException(PermissionError, GatewayAPIException):
+class GatewayAuthorizationError(GatewayAPIException, PermissionError):
     """Specific authorization exception used ONLY for 403 AUTHORIZATION_DENIED, inheriting PermissionError."""
+    def __new__(cls, status_code: int = 403, code: GatewayErrorCode = GatewayErrorCode.AUTHORIZATION_DENIED, message: str = "Access Denied: Authorization required.", details: Optional[Any] = None, *args, **kwargs):
+        if isinstance(status_code, str) and code == GatewayErrorCode.AUTHORIZATION_DENIED and message == "Access Denied: Authorization required.":
+            msg = status_code
+        else:
+            msg = message
+        return PermissionError.__new__(cls, msg)
+
     def __init__(
         self,
         status_code: int = 403,
         code: GatewayErrorCode = GatewayErrorCode.AUTHORIZATION_DENIED,
         message: str = "Access Denied: Authorization required.",
+        details: Optional[Any] = None,
         *args,
         **kwargs
     ):
@@ -111,8 +151,13 @@ class GatewayAuthorizationDeniedException(PermissionError, GatewayAPIException):
         self.status_code = status
         self.code = c
         self.message = msg
-        self.details = kwargs.get("details")
-        PermissionError.__init__(self, msg)
+        self.details = details or kwargs.get("details")
+        GatewayAPIException.__init__(self, status_code=status, code=c, message=msg, details=self.details)
+        self.strerror = msg
+
+
+# Backward-compatibility alias
+GatewayAuthorizationDeniedException = GatewayAuthorizationError
 
 
 SENSITIVE_COLUMN_PATTERNS = re.compile(
@@ -186,7 +231,7 @@ class DatabaseConnectionGateway:
         self.net_policy = net_policy
         self.sec_provider = sec_provider
         self._idempotency_cache: Dict[str, tuple[float, DatabaseConnection]] = {}
-        self._revoked_connections: set[tuple[str, str]] = set()
+        self._revoked_connections = BoundedTombstoneSet(maxsize=10000)
 
     def clear_cache(self):
         """Clears transient idempotency and revocation caches (for test isolation)."""
@@ -810,6 +855,13 @@ class DatabaseConnectionGateway:
                 database_type=request.database_type,
                 latency_ms=latency_ms
             )
+        except GatewayAPIException:
+            if temp_engine:
+                try:
+                    temp_engine.dispose()
+                except Exception:
+                    pass
+            raise
         except Exception as err:
             if temp_engine:
                 try:
@@ -853,8 +905,12 @@ class DatabaseConnectionGateway:
         try:
             ctx, _, _, _ = self.manager.get_connection(tenant_id, workspace_id, session_id, connection_id)
         except (KeyError, PermissionError):
-            if any(c.connection_id == connection_id for c in self.manager.registry.contexts.values()):
-                raise GatewayAPIException(403, GatewayErrorCode.AUTHORIZATION_DENIED, "Access Denied: Connection belongs to another tenant or session.")
+            other_tenant = next((c for c in self.manager.registry.contexts.values() if c.connection_id == connection_id and c.tenant_id != identity.tenant_id), None)
+            if other_tenant:
+                raise GatewayAuthorizationError(403, GatewayErrorCode.AUTHORIZATION_DENIED, "Access Denied: Connection belongs to another tenant or session.")
+            other_session_same_ws = next((c for c in self.manager.registry.contexts.values() if c.connection_id == connection_id and c.tenant_id == identity.tenant_id and c.workspace_id == workspace_id and c.session_id != session_id), None)
+            if other_session_same_ws:
+                raise GatewayAuthorizationError(403, GatewayErrorCode.AUTHORIZATION_DENIED, "Access Denied: Connection belongs to another tenant or session.")
             raise GatewayAPIException(404, GatewayErrorCode.CONNECTION_NOT_FOUND, f"Connection '{connection_id}' not found.")
 
         if ctx.status == ConnectionStatus.REVOKED:
@@ -1016,26 +1072,7 @@ class DatabaseConnectionGateway:
                 {"reason": "Cross-tenant revocation prohibited", "user_id": identity.user_id},
                 severity="WARNING"
             )
-            raise GatewayAPIException(403, GatewayErrorCode.AUTHORIZATION_DENIED, "Access Denied: Cross-tenant database revocation is prohibited.")
-
-        # Check if target exists in caller's tenant
-        in_tenant_ctx = next(
-            (c for c in self.manager.registry.contexts.values() if c.connection_id == connection_id and c.tenant_id == identity.tenant_id),
-            None
-        )
-        if not in_tenant_ctx:
-            # Not in caller's tenant. Check if it exists in another tenant -> 403 cross-tenant denial!
-            cross_tenant_ctx = next(
-                (c for c in self.manager.registry.contexts.values() if c.connection_id == connection_id and c.tenant_id != identity.tenant_id),
-                None
-            )
-            if cross_tenant_ctx:
-                log_security_event(
-                    "DATABASE_CONNECTION_REJECTED",
-                    {"reason": "Cross-tenant revocation prohibited", "user_id": identity.user_id, "connection_id": connection_id, "target_tenant": cross_tenant_ctx.tenant_id},
-                    severity="WARNING"
-                )
-                raise GatewayAPIException(403, GatewayErrorCode.AUTHORIZATION_DENIED, "Access Denied: Cross-tenant database revocation is prohibited.")
+            raise GatewayAuthorizationError(403, GatewayErrorCode.AUTHORIZATION_DENIED, "Access Denied: Cross-tenant database revocation is prohibited.")
 
         user_roles = [r.lower() for r in identity.roles]
         is_admin = (
@@ -1045,31 +1082,33 @@ class DatabaseConnectionGateway:
             or "system:admin" in [p.lower() for p in getattr(identity, "permissions", [])]
         )
 
+        # Check if target exists in caller's tenant and workspace
+        target_ctx = next(
+            (c for c in self.manager.registry.contexts.values()
+             if c.connection_id == connection_id and c.tenant_id == identity.tenant_id and c.workspace_id == workspace_id),
+            None
+        )
+        if not target_ctx:
+            if (tenant_id, connection_id) in self._revoked_connections:
+                return DisconnectConnectionInfo(connection_id=connection_id, status=ContractStatus.REVOKED)
+            raise GatewayAPIException(404, GatewayErrorCode.CONNECTION_NOT_FOUND, f"Connection '{connection_id}' not found.")
+
         if is_admin:
             # Intentional admin override: can revoke connections across sessions within their tenant
-            target_ctx = next(
-                (c for c in self.manager.registry.contexts.values() if c.tenant_id == tenant_id and c.connection_id == connection_id),
-                None
+            self._revoked_connections.add((tenant_id, connection_id))
+            self.manager.disconnect(tenant_id, target_ctx.workspace_id, target_ctx.session_id, connection_id)
+            log_security_event(
+                "ADMIN_DATABASE_CONNECTION_REVOKED",
+                {
+                    "user_id": identity.user_id,
+                    "tenant_id": tenant_id,
+                    "connection_id": connection_id,
+                    "target_session": target_ctx.session_id,
+                    "admin_override": True
+                },
+                severity="WARNING"
             )
-            if target_ctx:
-                self._revoked_connections.add((tenant_id, connection_id))
-                self.manager.disconnect(tenant_id, target_ctx.workspace_id, target_ctx.session_id, connection_id)
-                log_security_event(
-                    "ADMIN_DATABASE_CONNECTION_REVOKED",
-                    {
-                        "user_id": identity.user_id,
-                        "tenant_id": tenant_id,
-                        "connection_id": connection_id,
-                        "target_session": target_ctx.session_id,
-                        "admin_override": True
-                    },
-                    severity="WARNING"
-                )
-                return DisconnectConnectionInfo(connection_id=connection_id, status=ContractStatus.REVOKED)
-            else:
-                if (tenant_id, connection_id) in self._revoked_connections:
-                    return DisconnectConnectionInfo(connection_id=connection_id, status=ContractStatus.REVOKED)
-                raise GatewayAPIException(404, GatewayErrorCode.CONNECTION_NOT_FOUND, f"Connection '{connection_id}' not found.")
+            return DisconnectConnectionInfo(connection_id=connection_id, status=ContractStatus.REVOKED)
 
         # Non-admin path: Requires valid session and caller session must own the connection
         if not identity.session_id:
@@ -1080,18 +1119,14 @@ class DatabaseConnectionGateway:
             )
             raise GatewayAPIException(400, GatewayErrorCode.MISSING_SESSION, "Session context required to revoke database connection.")
 
-        # Check if target exists under a different session in the same tenant
-        other_session_ctx = next(
-            (c for c in self.manager.registry.contexts.values() if c.tenant_id == tenant_id and c.connection_id == connection_id and c.session_id != identity.session_id),
-            None
-        )
-        if other_session_ctx:
+        # Check if target belongs to another session
+        if target_ctx.session_id != identity.session_id:
             log_security_event(
                 "DATABASE_CONNECTION_REJECTED",
                 {"reason": "Non-admin caller attempted to revoke another session's connection", "user_id": identity.user_id, "connection_id": connection_id},
                 severity="WARNING"
             )
-            raise GatewayAPIException(403, GatewayErrorCode.AUTHORIZATION_DENIED, "Access Denied: You cannot revoke a connection belonging to another session without administrator privileges.")
+            raise GatewayAuthorizationError(403, GatewayErrorCode.AUTHORIZATION_DENIED, "Access Denied: You cannot revoke a connection belonging to another session without administrator privileges.")
 
         if (tenant_id, connection_id) in self._revoked_connections:
             return DisconnectConnectionInfo(connection_id=connection_id, status=ContractStatus.REVOKED)

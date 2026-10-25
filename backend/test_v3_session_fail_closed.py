@@ -1317,7 +1317,7 @@ print("PASS_FAIL_CLOSED")
         self.assertEqual(resp_no_sess.status_code, 400)
         self.assertEqual(resp_no_sess.json()["error"]["code"], "MISSING_SESSION")
 
-        # 4. Cross-tenant 403 even for an admin
+        # 4. Cross-tenant revoke returns 404 uniform response (same as unknown ID)
         tok_cross_admin = self._create_jwt({
             "sub": "admin_other_tenant",
             "tenant_id": "tenant_foreign",
@@ -1329,8 +1329,8 @@ print("PASS_FAIL_CLOSED")
             f"/api/v3/database/connections/{ctx_target.connection_id}/revoke",
             headers={"Authorization": f"Bearer {tok_cross_admin}"}
         )
-        self.assertEqual(resp_cross_admin.status_code, 403)
-        self.assertEqual(resp_cross_admin.json()["error"]["code"], "AUTHORIZATION_DENIED")
+        self.assertEqual(resp_cross_admin.status_code, 404)
+        self.assertEqual(resp_cross_admin.json()["error"]["code"], "CONNECTION_NOT_FOUND")
 
         # 5. Admin override audited (same tenant, different session)
         ctx_target_audit = db_manager.create_connection(
@@ -1353,7 +1353,7 @@ print("PASS_FAIL_CLOSED")
         self.assertEqual(resp_override.status_code, 200)
         self.assertEqual(resp_override.json()["connection"]["status"], "REVOKED")
 
-        # 6. Clearance_level 3 in another tenant rejected (403)
+        # 6. Clearance_level 3 in another tenant also returns uniform 404
         ctx_target2 = db_manager.create_connection(
             tenant_id="tenant_alpha",
             workspace_id="workspace_default",
@@ -1371,8 +1371,22 @@ print("PASS_FAIL_CLOSED")
             f"/api/v3/database/connections/{ctx_target2.connection_id}/revoke",
             headers={"Authorization": f"Bearer {tok_cleared_foreign}"}
         )
-        self.assertEqual(resp_cleared_foreign.status_code, 403)
-        self.assertEqual(resp_cleared_foreign.json()["error"]["code"], "AUTHORIZATION_DENIED")
+        self.assertEqual(resp_cleared_foreign.status_code, 404)
+        self.assertEqual(resp_cleared_foreign.json()["error"]["code"], "CONNECTION_NOT_FOUND")
+
+        # 7. Explicit tenant parameter mismatch keeps 403
+        from gateway.db_gateway import db_gateway, GatewayAuthorizationError
+        ident_mismatch = auth_mod.Identity(user_id="u_mismatch", tenant_id="tenant_foreign", session_id="s_mismatch")
+        with self.assertRaises(GatewayAuthorizationError) as cm:
+            db_gateway.revoke_canonical(
+                tenant_id="tenant_alpha",
+                workspace_id="workspace_default",
+                session_id="s_mismatch",
+                connection_id=ctx_target2.connection_id,
+                identity=ident_mismatch
+            )
+        self.assertEqual(cm.exception.status_code, 403)
+        self.assertIn("Cross-tenant database revocation is prohibited", str(cm.exception))
 
 
 if __name__ == "__main__":
