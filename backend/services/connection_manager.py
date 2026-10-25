@@ -7,6 +7,8 @@ health checks, access mode authorization, and lifecycle cleanup. Zero global mut
 
 import threading
 import time
+import re
+import uuid
 from typing import Dict, Tuple, Optional, Any, List
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
@@ -73,7 +75,20 @@ class DatabaseConnectionManager:
         validate_db_connection_uri(connection_string)
 
         safe_info = parse_safe_connection_info(connection_string)
-        target_conn_id = connection_id or safe_info.connection_id
+        conn_regex = re.compile(r"^[a-zA-Z0-9_\-]{3,64}$")
+        if connection_id:
+            if not conn_regex.match(connection_id):
+                raise ValueError(f"INVALID_CONNECTION_ID: Connection ID '{connection_id}' is invalid. Must be alphanumeric, hyphen, or underscore (3-64 chars).")
+            if connection_id != "sqlite_main":
+                with self._lock:
+                    if any(c.tenant_id == tenant_id and c.connection_id == connection_id and c.status != ConnectionStatus.DISCONNECTED for c in self.registry.contexts.values()):
+                        raise ValueError(f"CONNECTION_ALREADY_EXISTS: Connection '{connection_id}' already exists for tenant '{tenant_id}'.")
+            target_conn_id = connection_id
+        else:
+            if safe_info.connection_id and safe_info.connection_id != "conn_default" and conn_regex.match(safe_info.connection_id):
+                target_conn_id = safe_info.connection_id
+            else:
+                target_conn_id = f"conn_{uuid.uuid4().hex[:12]}"
 
         # 2. Build SQLAlchemy Engine with pool boundaries
         connect_args = {}
