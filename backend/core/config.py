@@ -36,6 +36,11 @@ SAGE_AUTH_AUDIENCE = os.getenv("SAGE_AUTH_AUDIENCE", "sagecommand_api")
 SAGE_SECRET_KEY = os.getenv("SAGE_SECRET_KEY", "sagecommand_default_dev_secret_key_change_in_production")
 raw_jwt_algs = os.getenv("SAGE_JWT_ALGORITHMS", "HS256")
 SAGE_JWT_ALGORITHMS = [a.strip() for a in raw_jwt_algs.split(",") if a.strip()]
+if IS_PRODUCTION:
+    # RS256 cannot be enabled in production until JWKS is implemented
+    SAGE_JWT_ALGORITHMS = [a for a in SAGE_JWT_ALGORITHMS if a.upper() not in ("NONE", "RS256")]
+    if not SAGE_JWT_ALGORITHMS:
+        SAGE_JWT_ALGORITHMS = ["HS256"]
 SAGE_AUTH_SESSION_CLAIM = os.getenv("SAGE_AUTH_SESSION_CLAIM", "session_id").strip()
 
 

@@ -237,7 +237,12 @@ class JWTAuthenticationProvider(AuthenticationProvider):
     ):
         self.secret_key = secret_key
         raw_algs = algorithms or SAGE_JWT_ALGORITHMS or ["HS256"]
-        self.algorithms = [a.strip() for a in raw_algs if a.strip().lower() != "none"]
+        if IS_PRODUCTION:
+            self.algorithms = [a.strip() for a in raw_algs if a.strip().lower() not in ("none", "rs256")]
+            if not self.algorithms:
+                self.algorithms = ["HS256"]
+        else:
+            self.algorithms = [a.strip() for a in raw_algs if a.strip().lower() != "none"]
         self.issuer = issuer
         self.audience = audience
         self.session_claim = session_claim or SAGE_AUTH_SESSION_CLAIM or "session_id"
