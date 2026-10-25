@@ -8,6 +8,7 @@ DNS rebinding, unauthorized private network scanning, cloud metadata access, and
 import ipaddress
 import os
 import socket
+import re
 from enum import Enum
 from typing import List, Optional, Union
 
@@ -256,7 +257,8 @@ class NetworkPolicyEngine:
         host: str,
         port: Optional[int] = None,
         scheme: str = "postgresql",
-        policy_override: Optional[str] = None
+        policy_override: Optional[str] = None,
+        caller_tenant_id: Optional[str] = None
     ) -> str:
         """
         Validates target host and port against active network policy.
@@ -271,14 +273,48 @@ class NetworkPolicyEngine:
 
         # 1. Local SQLite handling: Skip network IP resolution for local files
         if scheme.lower() in ("sqlite", "sqlite3"):
-            forbidden_targets = ["/etc/passwd", "/etc/shadow", "/proc/", "/dev/", "\\windows\\system32", "c:\\windows"]
-            if any(forbidden in host_clean for forbidden in forbidden_targets):
+            norm_target = host_clean.replace("\\", "/").strip()
+            # In-memory database allowed
+            if norm_target in (":memory:", ""):
+                return norm_target
+
+            # Protected system targets and ledger databases
+            forbidden_system = [
+                "/etc/passwd", "/etc/shadow", "/proc/", "/dev/", "windows/system32", "c:/windows",
+                "sage_audit_ledger.sqlite", "sage_memory.sqlite", "sage_transactions.sqlite"
+            ]
+            target_lower = norm_target.lower()
+            if any(forbidden in target_lower for forbidden in forbidden_system):
                 log_security_event(
                     "DATABASE_CONNECTION_REJECTED",
-                    {"reason": "SQLite path traversal / system file target", "target": host},
+                    {"reason": "SQLite access to forbidden system/ledger file", "target": host},
                     severity="WARNING"
                 )
                 raise DatabasePolicyBlockedError(UNIFORM_SSRF_ERROR_MESSAGE)
+
+            # Prevent path traversal breakouts
+            if ".." in norm_target:
+                log_security_event(
+                    "DATABASE_CONNECTION_REJECTED",
+                    {"reason": "SQLite path traversal attempt", "target": host},
+                    severity="WARNING"
+                )
+                raise DatabasePolicyBlockedError(UNIFORM_SSRF_ERROR_MESSAGE)
+
+            # Cross-tenant database access in uploads/
+            if "uploads/" in target_lower:
+                parts = norm_target.split("uploads/", 1)[1].split("/")
+                if parts and caller_tenant_id:
+                    target_tenant = parts[0]
+                    safe_caller_tenant = re.sub(r"[^\w\-]", "_", caller_tenant_id)
+                    if target_tenant != safe_caller_tenant and target_tenant != caller_tenant_id:
+                        log_security_event(
+                            "DATABASE_CONNECTION_REJECTED",
+                            {"reason": "Cross-tenant SQLite database access in uploads", "target": host, "caller_tenant": caller_tenant_id},
+                            severity="WARNING"
+                        )
+                        raise DatabasePolicyBlockedError(UNIFORM_SSRF_ERROR_MESSAGE)
+
             return host_clean
 
         # 2. Port Validation (B5: Keep existing port allowlist)

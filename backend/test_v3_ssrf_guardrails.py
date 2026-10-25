@@ -422,6 +422,142 @@ class TestV3SSRFGuardrails(unittest.TestCase):
             self.assertTrue(body["success"])
             self.assertTrue(body["result"]["reachable"])
 
+    # =========================================================================
+    # 11. EXCEPTION HIERARCHY TESTS (2d)
+    # =========================================================================
+
+    def test_13_exception_hierarchy_403_is_permission_error_and_others_are_not(self):
+        """Verify: 403 is PermissionError; 404, 429, 503 gateway errors are NOT PermissionError."""
+        # 1. 403 is PermissionError and GatewayAPIException
+        err_403 = GatewayAPIException(403, GatewayErrorCode.AUTHORIZATION_DENIED, "Access denied")
+        self.assertIsInstance(err_403, PermissionError)
+        self.assertIsInstance(err_403, GatewayAPIException)
+        self.assertEqual(err_403.status_code, 403)
+        self.assertEqual(err_403.code, GatewayErrorCode.AUTHORIZATION_DENIED)
+        self.assertEqual(err_403.message, "Access denied")
+
+        # Direct construction of GatewayAuthorizationDeniedException
+        from gateway.db_gateway import GatewayAuthorizationDeniedException
+        err_403_direct = GatewayAuthorizationDeniedException(
+            status_code=403,
+            code=GatewayErrorCode.AUTHORIZATION_DENIED,
+            message="Direct access denied"
+        )
+        self.assertIsInstance(err_403_direct, PermissionError)
+        self.assertIsInstance(err_403_direct, GatewayAPIException)
+
+        # 2. 404 is NOT PermissionError or OSError
+        err_404 = GatewayAPIException(404, GatewayErrorCode.CONNECTION_NOT_FOUND, "Not found")
+        self.assertIsInstance(err_404, GatewayAPIException)
+        self.assertNotIsInstance(err_404, PermissionError)
+        self.assertNotIsInstance(err_404, OSError)
+
+        # 3. 429 is NOT PermissionError or OSError
+        err_429 = GatewayAPIException(429, GatewayErrorCode.RATE_LIMITED, "Rate limit exceeded")
+        self.assertIsInstance(err_429, GatewayAPIException)
+        self.assertNotIsInstance(err_429, PermissionError)
+        self.assertNotIsInstance(err_429, OSError)
+
+        # 4. 503 is NOT PermissionError or OSError
+        err_503 = GatewayAPIException(503, GatewayErrorCode.DATABASE_UNREACHABLE, "Database unreachable")
+        self.assertIsInstance(err_503, GatewayAPIException)
+        self.assertNotIsInstance(err_503, PermissionError)
+        self.assertNotIsInstance(err_503, OSError)
+
+        # 5. Route returns documented status and body for 403 vs 404
+        tok = self._make_jwt(user_id="user_test_hier", tenant_id="tenant_alpha", session_id="session_alpha")
+        h = {"Authorization": f"Bearer {tok}", "X-Session-ID": "session_alpha", "X-Tenant-ID": "tenant_alpha"}
+        # Non-existent connection -> 404 with error body
+        resp_404 = self.client.get("/api/v3/database/connections/conn_missing_9999", headers=h)
+        self.assertEqual(resp_404.status_code, 404)
+        self.assertEqual(resp_404.json()["error"]["code"], "CONNECTION_NOT_FOUND")
+
+    # =========================================================================
+    # 12. SQLITE PATH RESTRICTION AND ARBITRARY ACCESS PREVENTION (4c, 4d)
+    # =========================================================================
+
+    def test_14_sqlite_caller_cannot_open_audit_ledger_or_arbitrary_paths(self):
+        """Verify: Caller cannot open arbitrary paths, including audit ledger or system files."""
+        ident = Identity(
+            user_id="user_malicious",
+            tenant_id="tenant_malicious",
+            session_id="session_malicious",
+            roles=["manager"],
+            is_server_authoritative=True
+        )
+
+        # 1. Attempt to open audit ledger via DBConnectionRequest in Gateway
+        req_audit = DBConnectionRequest(
+            database_type="SQLITE",
+            connection_string="sqlite:///sage_audit_ledger.sqlite",
+            access_mode=ContractAccessMode.READ_ONLY,
+            data_mode=ContractDataMode.REAL
+        )
+        with self.assertRaises(GatewayAPIException) as ctx_gw:
+            db_gateway.create_connection(req_audit, identity=ident)
+        self.assertEqual(ctx_gw.exception.status_code, 503)
+        self.assertEqual(ctx_gw.exception.code, GatewayErrorCode.DATABASE_UNREACHABLE)
+
+        # 2. Attempt via test_connection endpoint
+        tok = self._make_jwt(user_id="user_malicious", tenant_id="tenant_malicious", session_id="session_malicious")
+        headers = {"Authorization": f"Bearer {tok}", "X-Session-ID": "session_malicious", "X-Tenant-ID": "tenant_malicious"}
+        resp_test = self.client.post(
+            "/api/v3/database/connections/test",
+            json={"database_type": "SQLITE", "connection_string": "sqlite:///sage_audit_ledger.sqlite"},
+            headers=headers
+        )
+        self.assertEqual(resp_test.status_code, 503)
+        self.assertEqual(resp_test.json()["error"]["code"], "DATABASE_UNREACHABLE")
+        self.assertEqual(resp_test.json()["error"]["message"], "Database host connection refused, blocked, or unreachable.")
+
+        # 3. Attempt via system file traversal
+        req_sys = DBConnectionRequest(
+            database_type="SQLITE",
+            connection_string="sqlite:///../../etc/passwd",
+            access_mode=ContractAccessMode.READ_ONLY,
+            data_mode=ContractDataMode.REAL
+        )
+        with self.assertRaises(GatewayAPIException) as ctx_sys:
+            db_gateway.create_connection(req_sys, identity=ident)
+        self.assertEqual(ctx_sys.exception.status_code, 503)
+
+    def test_15_sqlite_cross_tenant_database_isolation_blocked(self):
+        """Verify: Caller in tenant_A cannot open tenant_B's uploaded SQLite database."""
+        ident_a = Identity(
+            user_id="user_a",
+            tenant_id="tenant_A",
+            session_id="session_A",
+            roles=["manager"],
+            is_server_authoritative=True
+        )
+        req_cross = DBConnectionRequest(
+            database_type="SQLITE",
+            connection_string="sqlite:///uploads/tenant_B/session_B/datacore_secret.sqlite",
+            access_mode=ContractAccessMode.READ_ONLY,
+            data_mode=ContractDataMode.REAL
+        )
+        with self.assertRaises(GatewayAPIException) as ctx_cross:
+            db_gateway.create_connection(req_cross, identity=ident_a)
+        self.assertEqual(ctx_cross.exception.status_code, 503)
+        self.assertEqual(ctx_cross.exception.code, GatewayErrorCode.DATABASE_UNREACHABLE)
+
+    def test_16_legacy_connect_live_db_returns_uniform_blocked_unreachable_response(self):
+        """Verify: Legacy /connect-live-db returns identical uniform 503 response for blocked targets."""
+        tok = self._make_jwt(user_id="user_leg_test", tenant_id="tenant_leg", session_id="session_leg")
+        headers = {"Authorization": f"Bearer {tok}", "X-Session-ID": "session_leg", "X-Tenant-ID": "tenant_leg"}
+
+        # Attempt to connect to blocked metadata target via legacy /connect-live-db
+        payload = {"connection_string": "postgresql://dbadmin:pass@169.254.169.254:5432/live_db"}
+        resp_leg = self.client.post("/connect-live-db", json=payload, headers=headers)
+        self.assertEqual(resp_leg.status_code, 503)
+        self.assertEqual(resp_leg.json()["detail"], "Database host connection refused, blocked, or unreachable.")
+
+        # Attempt to connect to forbidden SQLite audit ledger via legacy /connect-live-db
+        payload_sqlite = {"connection_string": "sqlite:///sage_audit_ledger.sqlite"}
+        resp_sqlite = self.client.post("/connect-live-db", json=payload_sqlite, headers=headers)
+        self.assertEqual(resp_sqlite.status_code, 503)
+        self.assertEqual(resp_sqlite.json()["detail"], "Database host connection refused, blocked, or unreachable.")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -202,7 +202,7 @@ class ConfidenceUncertaintyRepository:
                     dim_id = f"dim_{result.assessment_id[:12]}_{dim.dimension_type.value}"
                     conn.execute(
                         """
-                        INSERT INTO confidence_dimensions
+                        INSERT OR REPLACE INTO confidence_dimensions
                         (dimension_id, assessment_id, tenant_id, dimension_type, score, weight, status, explanation, deficiencies_json)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
@@ -230,7 +230,7 @@ class ConfidenceUncertaintyRepository:
                     unit = comp.range_assessment.unit if comp.range_assessment else None
                     conn.execute(
                         """
-                        INSERT INTO uncertainty_components
+                        INSERT OR REPLACE INTO uncertainty_components
                         (component_id, assessment_id, tenant_id, uncertainty_type, severity, is_quantified, lower_bound, upper_bound, unit, description)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
