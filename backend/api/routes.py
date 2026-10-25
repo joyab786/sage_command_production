@@ -18,7 +18,7 @@ try:
     from governance.redaction import parse_safe_connection_info, sanitize_connection_string
     from governance.audit import log_security_event
     from governance.rate_limiter import rate_limiter, db_connect_rate_limiter
-    from gateway.db_gateway import db_gateway, DBConnectionRequest, DBConnectionResponse
+    from gateway.db_gateway import db_gateway, DBConnectionRequest, DBConnectionResponse, GatewayAPIException, GatewayAuthorizationError
     from gateway.network_policy import DatabasePolicyBlockedError
 except ModuleNotFoundError:
     from backend.services.db_service import validate_db_connection_uri
@@ -30,7 +30,7 @@ except ModuleNotFoundError:
     from backend.governance.redaction import parse_safe_connection_info, sanitize_connection_string
     from backend.governance.audit import log_security_event
     from backend.governance.rate_limiter import rate_limiter, db_connect_rate_limiter
-    from backend.gateway.db_gateway import db_gateway, DBConnectionRequest, DBConnectionResponse
+    from backend.gateway.db_gateway import db_gateway, DBConnectionRequest, DBConnectionResponse, GatewayAPIException, GatewayAuthorizationError
     from backend.gateway.network_policy import DatabasePolicyBlockedError
 
 router = APIRouter()
@@ -273,7 +273,7 @@ async def gateway_disconnect_database(
     """Revokes active database connection handle and closes engine pool."""
     closed = db_gateway.disconnect(
         tenant_id=identity.tenant_id,
-        workspace_id="workspace_default",
+        workspace_id=getattr(identity, "workspace_id", None) or "workspace_default",
         session_id=identity.session_id,
         connection_id=connection_id,
         identity=identity
@@ -292,11 +292,13 @@ async def gateway_health_check(
     try:
         return db_gateway.health_check(
             tenant_id=identity.tenant_id,
-            workspace_id="workspace_default",
+            workspace_id=getattr(identity, "workspace_id", None) or "workspace_default",
             session_id=identity.session_id,
             connection_id=connection_id,
             identity=identity
         )
+    except GatewayAPIException as g_err:
+        raise HTTPException(status_code=g_err.status_code, detail=g_err.message)
     except PermissionError as perm_err:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(perm_err))
 
@@ -311,12 +313,14 @@ async def gateway_discover_schema(
     try:
         return db_gateway.discover_schema(
             tenant_id=identity.tenant_id,
-            workspace_id="workspace_default",
+            workspace_id=getattr(identity, "workspace_id", None) or "workspace_default",
             session_id=identity.session_id,
             connection_id=connection_id,
             identity=identity,
             limit_tables=limit_tables
         )
+    except GatewayAPIException as g_err:
+        raise HTTPException(status_code=g_err.status_code, detail=g_err.message)
     except PermissionError as perm_err:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(perm_err))
 
@@ -332,13 +336,15 @@ async def gateway_sample_data(
     try:
         return db_gateway.get_data_sample(
             tenant_id=identity.tenant_id,
-            workspace_id="workspace_default",
+            workspace_id=getattr(identity, "workspace_id", None) or "workspace_default",
             session_id=identity.session_id,
             connection_id=connection_id,
             table_name=table_name,
             identity=identity,
             max_rows=max_rows
         )
+    except GatewayAPIException as g_err:
+        raise HTTPException(status_code=g_err.status_code, detail=g_err.message)
     except PermissionError as perm_err:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(perm_err))
 
@@ -352,11 +358,13 @@ async def gateway_get_metadata(
     try:
         return db_gateway.get_metadata(
             tenant_id=identity.tenant_id,
-            workspace_id="workspace_default",
+            workspace_id=getattr(identity, "workspace_id", None) or "workspace_default",
             session_id=identity.session_id,
             connection_id=connection_id,
             identity=identity
         )
+    except GatewayAPIException as g_err:
+        raise HTTPException(status_code=g_err.status_code, detail=g_err.message)
     except PermissionError as perm_err:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(perm_err))
 

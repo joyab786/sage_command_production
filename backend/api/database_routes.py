@@ -16,7 +16,7 @@ try:
     from core.auth import Identity, require_role, get_current_identity
     from governance.rate_limiter import rate_limiter, db_test_rate_limiter, db_connect_rate_limiter
     from governance.audit import log_security_event
-    from gateway.db_gateway import db_gateway, GatewayAPIException, GatewayAuthorizationDeniedException
+    from gateway.db_gateway import db_gateway, GatewayAPIException, GatewayAuthorizationDeniedException, GatewayAuthorizationError
     from data.schemas.database_contract import (
         DatabaseType,
         ConnectionStatus,
@@ -42,7 +42,7 @@ except ModuleNotFoundError:
     from backend.core.auth import Identity, require_role, get_current_identity
     from backend.governance.rate_limiter import rate_limiter
     from backend.governance.audit import log_security_event
-    from backend.gateway.db_gateway import db_gateway, GatewayAPIException, GatewayAuthorizationDeniedException
+    from backend.gateway.db_gateway import db_gateway, GatewayAPIException, GatewayAuthorizationDeniedException, GatewayAuthorizationError
     from backend.data.schemas.database_contract import (
         DatabaseType,
         ConnectionStatus,
@@ -234,7 +234,7 @@ async def list_connections(
     try:
         items, total = db_gateway.list_canonical_connections(
             tenant_id=identity.tenant_id,
-            workspace_id=workspace_id,
+            workspace_id=workspace_id or getattr(identity, "workspace_id", None) or "workspace_default",
             plant_id=plant_id,
             status=status,
             database_type=database_type,
@@ -279,7 +279,7 @@ async def get_connection(
     try:
         conn = db_gateway.get_canonical_connection(
             tenant_id=identity.tenant_id,
-            workspace_id="workspace_default",
+            workspace_id=getattr(identity, "workspace_id", None) or "workspace_default",
             session_id=identity.session_id,
             connection_id=connection_id,
             identity=identity
@@ -319,7 +319,7 @@ async def health_check(
     try:
         health_info = db_gateway.health_check_canonical(
             tenant_id=identity.tenant_id,
-            workspace_id="workspace_default",
+            workspace_id=getattr(identity, "workspace_id", None) or "workspace_default",
             session_id=identity.session_id,
             connection_id=connection_id,
             identity=identity
@@ -361,7 +361,7 @@ async def discover_schema(
     try:
         schema_meta = db_gateway.discover_schema_canonical(
             tenant_id=identity.tenant_id,
-            workspace_id="workspace_default",
+            workspace_id=getattr(identity, "workspace_id", None) or "workspace_default",
             session_id=identity.session_id,
             connection_id=connection_id,
             identity=identity,
@@ -405,7 +405,7 @@ async def sample_data(
     try:
         sample_info = db_gateway.get_sample_data_canonical(
             tenant_id=identity.tenant_id,
-            workspace_id="workspace_default",
+            workspace_id=getattr(identity, "workspace_id", None) or "workspace_default",
             session_id=identity.session_id,
             connection_id=connection_id,
             identity=identity,
@@ -447,7 +447,7 @@ async def disconnect_connection(
     try:
         info = db_gateway.disconnect_canonical(
             tenant_id=identity.tenant_id,
-            workspace_id="workspace_default",
+            workspace_id=getattr(identity, "workspace_id", None) or "workspace_default",
             session_id=identity.session_id,
             connection_id=connection_id,
             identity=identity
@@ -486,7 +486,7 @@ async def revoke_connection(
     try:
         info = db_gateway.revoke_canonical(
             tenant_id=identity.tenant_id,
-            workspace_id="workspace_default",
+            workspace_id=getattr(identity, "workspace_id", None) or "workspace_default",
             session_id=identity.session_id,
             connection_id=connection_id,
             identity=identity
