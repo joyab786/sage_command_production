@@ -75,13 +75,44 @@ except ModuleNotFoundError:
     )
 
 
-class GatewayAPIException(PermissionError, Exception):
+class GatewayAPIException(Exception):
     """Exception carrying canonical Gateway error code, HTTP status, and safe description."""
-    def __init__(self, status_code: int, code: GatewayErrorCode, message: str):
+    def __new__(cls, status_code: int = 500, code: GatewayErrorCode = None, message: str = "", *args, **kwargs):
+        if cls is GatewayAPIException and (status_code == 403 or code == GatewayErrorCode.AUTHORIZATION_DENIED):
+            return PermissionError.__new__(GatewayAuthorizationDeniedException)
+        return super().__new__(cls)
+
+    def __init__(self, status_code: int = 500, code: GatewayErrorCode = None, message: str = "", *args, **kwargs):
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.details = kwargs.get("details")
         super().__init__(message)
+
+
+class GatewayAuthorizationDeniedException(PermissionError, GatewayAPIException):
+    """Specific authorization exception used ONLY for 403 AUTHORIZATION_DENIED, inheriting PermissionError."""
+    def __init__(
+        self,
+        status_code: int = 403,
+        code: GatewayErrorCode = GatewayErrorCode.AUTHORIZATION_DENIED,
+        message: str = "Access Denied: Authorization required.",
+        *args,
+        **kwargs
+    ):
+        if isinstance(status_code, str) and code == GatewayErrorCode.AUTHORIZATION_DENIED and message == "Access Denied: Authorization required.":
+            msg = status_code
+            status = 403
+            c = GatewayErrorCode.AUTHORIZATION_DENIED
+        else:
+            status = status_code
+            c = code
+            msg = message
+        self.status_code = status
+        self.code = c
+        self.message = msg
+        self.details = kwargs.get("details")
+        PermissionError.__init__(self, msg)
 
 
 SENSITIVE_COLUMN_PATTERNS = re.compile(
@@ -177,7 +208,7 @@ class DatabaseConnectionGateway:
                 {"reason": "Tenant or Session ownership mismatch", "user_id": identity.user_id},
                 severity="WARNING"
             )
-            raise GatewayAPIException(403, GatewayErrorCode.AUTHORIZATION_DENIED, "Access Denied: You are not authorized to access connection belonging to another tenant or session.")
+            raise GatewayAuthorizationDeniedException(403, GatewayErrorCode.AUTHORIZATION_DENIED, "Access Denied: You are not authorized to access connection belonging to another tenant or session.")
 
     def _check_expiration(self, ctx: DatabaseContext, identity: Identity):
         """Validates connection idle timeout and maximum lifetime."""
@@ -250,7 +281,21 @@ class DatabaseConnectionGateway:
 
         # 5. Enforce SSRF & Network Policy Guardrails
         try:
-            pinned_ip = self.net_policy.validate_host_and_port(host=host, port=port, scheme=scheme)
+            sqlite_target = None
+            if scheme.lower() in ("sqlite", "sqlite3"):
+                if "sqlite:///" in raw_uri:
+                    sqlite_target = raw_uri.split("sqlite:///", 1)[1]
+                elif "sqlite://" in raw_uri:
+                    sqlite_target = raw_uri.split("sqlite://", 1)[1]
+                else:
+                    sqlite_target = request.database or host
+            target_to_check = sqlite_target if sqlite_target is not None else host
+            pinned_ip = self.net_policy.validate_host_and_port(
+                host=target_to_check,
+                port=port,
+                scheme=scheme,
+                caller_tenant_id=getattr(identity, "tenant_id", None)
+            )
         except DatabasePolicyBlockedError as pol_err:
             log_security_event(
                 "DATABASE_CONNECTION_VALIDATION_FAILED",
@@ -337,7 +382,10 @@ class DatabaseConnectionGateway:
             )
             raise ValueError("DATABASE_CONNECTION_REJECTED: Session context required for database connection.")
 
-        raw_uri, adapter, pinned_ip = self.validate_request(request, identity)
+        try:
+            raw_uri, adapter, pinned_ip = self.validate_request(request, identity)
+        except DatabasePolicyBlockedError:
+            raise GatewayAPIException(503, GatewayErrorCode.DATABASE_UNREACHABLE, "Database host connection refused, blocked, or unreachable.")
 
         # Store password in SecretProvider out-of-band if provided
         if request.password:

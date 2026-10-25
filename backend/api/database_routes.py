@@ -16,7 +16,7 @@ try:
     from core.auth import Identity, require_role, get_current_identity
     from governance.rate_limiter import rate_limiter, db_test_rate_limiter, db_connect_rate_limiter
     from governance.audit import log_security_event
-    from gateway.db_gateway import db_gateway, GatewayAPIException
+    from gateway.db_gateway import db_gateway, GatewayAPIException, GatewayAuthorizationDeniedException
     from data.schemas.database_contract import (
         DatabaseType,
         ConnectionStatus,
@@ -42,7 +42,7 @@ except ModuleNotFoundError:
     from backend.core.auth import Identity, require_role, get_current_identity
     from backend.governance.rate_limiter import rate_limiter
     from backend.governance.audit import log_security_event
-    from backend.gateway.db_gateway import db_gateway, GatewayAPIException
+    from backend.gateway.db_gateway import db_gateway, GatewayAPIException, GatewayAuthorizationDeniedException
     from backend.data.schemas.database_contract import (
         DatabaseType,
         ConnectionStatus,
