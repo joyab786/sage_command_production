@@ -332,32 +332,78 @@ class JWTAuthenticationProvider(AuthenticationProvider):
             log_security_event("LOGIN_FAILURE", {"reason": f"JWT validation failed: {str(e)}"}, severity="WARNING")
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="JWT authentication failed.")
 
-        user_id = str(payload.get("sub", ""))
-        if not user_id:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing required 'sub' claim in JWT.")
+        user_id = payload.get("sub")
+        if not user_id or not isinstance(user_id, str):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or invalid required 'sub' claim in JWT.")
 
-        tenant_id = str(payload.get("tenant_id", "tenant_default"))
-        workspace_id = str(payload.get("workspace_id", "workspace_default"))
+        tenant_id_val = payload.get("tenant_id")
+        if tenant_id_val is not None:
+            if not isinstance(tenant_id_val, str) or not tenant_id_val.strip():
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'tenant_id' claim in JWT token.")
+            tenant_id = tenant_id_val.strip()
+        else:
+            tenant_id = "tenant_default"
+
+        workspace_id_val = payload.get("workspace_id")
+        if workspace_id_val is not None:
+            if not isinstance(workspace_id_val, str) or not workspace_id_val.strip():
+                log_security_event("LOGIN_FAILURE", {"reason": "Malformed workspace_id claim in JWT"}, severity="WARNING")
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'workspace_id' claim in JWT token.")
+            workspace_id = workspace_id_val.strip()
+        else:
+            workspace_id = "workspace_default"
+
         # Security Hardening: Session derived strictly from configured claim name,
         # with fallback to OIDC 'sid' claim when default claim ('session_id') is used.
         session_id_val = payload.get(self.session_claim)
         if session_id_val is None and self.session_claim == "session_id":
             session_id_val = payload.get("sid")
-        session_id = str(session_id_val) if session_id_val is not None else None
+        if session_id_val is not None:
+            if not isinstance(session_id_val, str) or not session_id_val.strip():
+                log_security_event("LOGIN_FAILURE", {"reason": "Malformed session claim in JWT"}, severity="WARNING")
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed session claim in JWT token.")
+            session_id = session_id_val.strip()
+        else:
+            session_id = None
 
-        roles = payload.get("roles", ["operator"])
-        if isinstance(roles, str):
-            roles = [roles]
+        roles_val = payload.get("roles")
+        if roles_val is not None:
+            if isinstance(roles_val, str):
+                roles = [roles_val]
+            elif isinstance(roles_val, list):
+                if not all(isinstance(r, str) for r in roles_val):
+                    log_security_event("LOGIN_FAILURE", {"reason": "Malformed roles claim in JWT (non-string element)"}, severity="WARNING")
+                    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'roles' claim in JWT token.")
+                roles = roles_val
+            else:
+                log_security_event("LOGIN_FAILURE", {"reason": "Malformed roles claim in JWT (not a list or string)"}, severity="WARNING")
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'roles' claim in JWT token.")
+        else:
+            roles = ["operator"]
 
-        clearance_level = payload.get("clearance_level", 1)
-        try:
-            clearance_level = int(clearance_level)
-        except (ValueError, TypeError):
+        clearance_val = payload.get("clearance_level")
+        if clearance_val is not None:
+            if isinstance(clearance_val, bool) or not isinstance(clearance_val, int):
+                log_security_event("LOGIN_FAILURE", {"reason": "Malformed clearance_level claim in JWT"}, severity="WARNING")
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'clearance_level' claim in JWT token.")
+            clearance_level = clearance_val
+        else:
             clearance_level = 1
 
-        assigned_plants = payload.get("assigned_plants", ["plant_01"])
-        if isinstance(assigned_plants, str):
-            assigned_plants = [assigned_plants]
+        plants_val = payload.get("assigned_plants")
+        if plants_val is not None:
+            if isinstance(plants_val, str):
+                assigned_plants = [plants_val]
+            elif isinstance(plants_val, list):
+                if not all(isinstance(p, str) for p in plants_val):
+                    log_security_event("LOGIN_FAILURE", {"reason": "Malformed assigned_plants claim in JWT (non-string element)"}, severity="WARNING")
+                    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'assigned_plants' claim in JWT token.")
+                assigned_plants = plants_val
+            else:
+                log_security_event("LOGIN_FAILURE", {"reason": "Malformed assigned_plants claim in JWT (not a list or string)"}, severity="WARNING")
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'assigned_plants' claim in JWT token.")
+        else:
+            assigned_plants = ["plant_01"]
 
         status_val = str(payload.get("status", "ACTIVE"))
 
