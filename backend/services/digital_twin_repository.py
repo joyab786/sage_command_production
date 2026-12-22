@@ -206,9 +206,21 @@ class DigitalTwinRepository:
         metadata: Dict[str, Any],
         properties: List[Dict[str, Any]],
     ) -> None:
+        norm_tenant = (tenant_id or "").strip()
+        if not norm_tenant:
+            raise ValueError("Non-empty tenant_id is required for upsert_twin_state().")
         with self._lock:
             conn = self._get_connection()
             try:
+                existing_owner = conn.execute(
+                    "SELECT tenant_id FROM twin_states WHERE twin_id = ?",
+                    (twin_id,)
+                ).fetchone()
+                if existing_owner and existing_owner["tenant_id"] != norm_tenant:
+                    raise PermissionError(
+                        f"Cannot overwrite twin state '{twin_id}' owned by another tenant."
+                    )
+
                 conn.execute("""
                     INSERT INTO twin_states
                         (twin_id, entity_id, tenant_id, workspace_id, plant_id,
@@ -223,15 +235,16 @@ class DigitalTwinRepository:
                         freshness = excluded.freshness,
                         conflict_state = excluded.conflict_state,
                         metadata = excluded.metadata
+                    WHERE twin_states.tenant_id = excluded.tenant_id
                 """, (
-                    twin_id, entity_id, tenant_id, workspace_id, plant_id,
+                    twin_id, entity_id, norm_tenant, workspace_id, plant_id,
                     entity_type, state_version, observed_at, effective_at,
                     recorded_at, freshness, conflict_state, json.dumps(metadata)
                 ))
 
                 # Replace current properties
                 conn.execute("DELETE FROM twin_state_properties WHERE twin_id = ? AND tenant_id = ?",
-                             (twin_id, tenant_id))
+                             (twin_id, norm_tenant))
                 for prop in properties:
                     conn.execute("""
                         INSERT INTO twin_state_properties
@@ -259,6 +272,8 @@ class DigitalTwinRepository:
                 conn.close()
 
     def get_twin_state(self, tenant_id: str, entity_id: str) -> Optional[Dict[str, Any]]:
+        if not tenant_id or not tenant_id.strip():
+            return None
         with self._lock:
             conn = self._get_connection()
             try:
@@ -282,6 +297,8 @@ class DigitalTwinRepository:
 
     def list_twin_states(self, tenant_id: str, entity_type: Optional[str] = None,
                          limit: int = 100, offset: int = 0) -> Tuple[List[Dict[str, Any]], int]:
+        if not tenant_id or not tenant_id.strip():
+            return [], 0
         with self._lock:
             conn = self._get_connection()
             try:
@@ -323,6 +340,8 @@ class DigitalTwinRepository:
         state_version: int, properties_json: str, effective_at: str,
         recorded_at: str, classification: str, conflict_state: str
     ) -> None:
+        if not tenant_id or not tenant_id.strip():
+            raise ValueError("Non-empty tenant_id is required for insert_state_version().")
         with self._lock:
             conn = self._get_connection()
             try:
@@ -339,6 +358,8 @@ class DigitalTwinRepository:
 
     def get_state_history(self, tenant_id: str, entity_id: str,
                           limit: int = 200) -> List[Dict[str, Any]]:
+        if not tenant_id or not tenant_id.strip():
+            return []
         with self._lock:
             conn = self._get_connection()
             try:
@@ -355,6 +376,8 @@ class DigitalTwinRepository:
     def get_state_at_time(self, tenant_id: str, entity_id: str,
                           timestamp: str) -> Optional[Dict[str, Any]]:
         """Get the latest state version where effective_at <= timestamp."""
+        if not tenant_id or not tenant_id.strip():
+            return None
         with self._lock:
             conn = self._get_connection()
             try:
@@ -371,6 +394,8 @@ class DigitalTwinRepository:
                 conn.close()
 
     def get_current_version(self, tenant_id: str, entity_id: str) -> int:
+        if not tenant_id or not tenant_id.strip():
+            return 0
         with self._lock:
             conn = self._get_connection()
             try:
@@ -392,6 +417,8 @@ class DigitalTwinRepository:
         created_at: str, created_by: str, description: Optional[str],
         metadata: Dict[str, Any], entries: List[Dict[str, Any]]
     ) -> None:
+        if not tenant_id or not tenant_id.strip():
+            raise ValueError("Non-empty tenant_id is required for create_snapshot().")
         with self._lock:
             conn = self._get_connection()
             try:
@@ -421,6 +448,8 @@ class DigitalTwinRepository:
                 conn.close()
 
     def get_snapshot(self, tenant_id: str, snapshot_id: str) -> Optional[Dict[str, Any]]:
+        if not tenant_id or not tenant_id.strip():
+            return None
         with self._lock:
             conn = self._get_connection()
             try:
@@ -452,9 +481,20 @@ class DigitalTwinRepository:
         created_at: str, created_by: str, metadata: Dict[str, Any],
         overrides: List[Dict[str, Any]]
     ) -> None:
+        if not tenant_id or not tenant_id.strip():
+            raise ValueError("Non-empty tenant_id is required for create_scenario().")
         with self._lock:
             conn = self._get_connection()
             try:
+                base_snap = conn.execute(
+                    "SELECT tenant_id FROM twin_snapshots WHERE snapshot_id = ?",
+                    (base_snapshot_id,)
+                ).fetchone()
+                if not base_snap or base_snap["tenant_id"] != tenant_id:
+                    raise PermissionError(
+                        f"Base snapshot '{base_snapshot_id}' is not accessible in tenant scope."
+                    )
+
                 conn.execute("""
                     INSERT INTO twin_scenarios
                         (scenario_id, tenant_id, workspace_id, base_snapshot_id,
@@ -480,6 +520,8 @@ class DigitalTwinRepository:
                 conn.close()
 
     def get_scenario(self, tenant_id: str, scenario_id: str) -> Optional[Dict[str, Any]]:
+        if not tenant_id or not tenant_id.strip():
+            return None
         with self._lock:
             conn = self._get_connection()
             try:
@@ -532,6 +574,8 @@ class DigitalTwinRepository:
 
     def get_all_entity_ids(self, tenant_id: str) -> List[str]:
         """Get all entity IDs with twin state for a tenant."""
+        if not tenant_id or not tenant_id.strip():
+            return []
         with self._lock:
             conn = self._get_connection()
             try:

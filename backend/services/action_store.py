@@ -109,15 +109,44 @@ class ActionStore:
             print(f" [ActionStore] DB Initialization warning: {e}")
 
     def save(self, action: Action, idempotency_key: Optional[str] = None) -> Action:
-        """Stores a new or updated action persistently in SQLite and write-through cache."""
+        """Stores a new or updated action persistently in SQLite and write-through cache.
+
+        Enforces tenant isolation on write: refuses empty tenant_id and refuses to
+        overwrite an existing action belonging to a different tenant.
+        """
+        action_tenant = (action.tenant_id or "").strip()
+        if not action_tenant:
+            raise ValueError("Non-empty tenant_id is required to save an action.")
+
         effective_key = idempotency_key or action.idempotency_key
         action_json = json.dumps(action.model_dump())
 
         with self._lock:
+            existing_cached = self._actions.get(action.action_id)
+            if existing_cached and existing_cached.tenant_id != action_tenant:
+                raise PermissionError(
+                    f"Cannot overwrite action '{action.action_id}' owned by another tenant."
+                )
+            if not existing_cached:
+                try:
+                    with self._get_connection() as conn_chk:
+                        row = conn_chk.execute(
+                            "SELECT tenant_id FROM actions_v3 WHERE action_id = ?",
+                            (action.action_id,)
+                        ).fetchone()
+                        if row and row["tenant_id"] != action_tenant:
+                            raise PermissionError(
+                                f"Cannot overwrite action '{action.action_id}' owned by another tenant."
+                            )
+                except PermissionError:
+                    raise
+                except Exception as e:
+                    print(f" [ActionStore] Tenant ownership check warning: {e}")
+
             # 1. Update In-Memory Cache
             self._actions[action.action_id] = action
             if effective_key:
-                cache_key = f"{action.tenant_id}:{effective_key}"
+                cache_key = f"{action_tenant}:{effective_key}"
                 self._idempotency_cache[cache_key] = (time.time(), action)
 
             # 2. Persist to SQLite
@@ -132,7 +161,7 @@ class ActionStore:
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, (
                         action.action_id,
-                        action.tenant_id,
+                        action_tenant,
                         action.workspace_id,
                         action.session_id or "",
                         action.action_type.value,
@@ -152,19 +181,22 @@ class ActionStore:
             return action
 
     def get_by_id(self, action_id: str, tenant_id: str) -> Optional[Action]:
-        """Retrieves an action by ID, enforcing tenant isolation."""
+        """Retrieves an action by ID, enforcing tenant isolation (fails closed on empty tenant_id)."""
+        norm_tenant = (tenant_id or "").strip()
+        if not norm_tenant:
+            return None
         with self._lock:
             # 1. Check in-memory cache
             cached = self._actions.get(action_id)
             if cached:
-                return cached if cached.tenant_id == tenant_id else None
+                return cached if cached.tenant_id == norm_tenant else None
 
             # 2. Query SQLite fallback
             try:
                 with self._get_connection() as conn:
                     cursor = conn.execute(
                         "SELECT payload_json FROM actions_v3 WHERE action_id = ? AND tenant_id = ?",
-                        (action_id, tenant_id)
+                        (action_id, norm_tenant)
                     )
                     row = cursor.fetchone()
                     if row:
@@ -178,8 +210,11 @@ class ActionStore:
 
     def get_by_scope(self, action_id: str, tenant_id: str, workspace_id: str) -> Optional[Action]:
         """Retrieves an action by ID, strictly enforcing tenant and workspace isolation."""
+        norm_ws = (workspace_id or "").strip()
+        if not norm_ws:
+            return None
         act = self.get_by_id(action_id, tenant_id)
-        if act and act.workspace_id == workspace_id:
+        if act and act.workspace_id == norm_ws:
             return act
         return None
 
@@ -252,7 +287,10 @@ class ActionStore:
         limit: int = 20,
         offset: int = 0
     ) -> Tuple[List[Action], int]:
-        """Lists actions scoped to tenant with filters and pagination."""
+        """Lists actions scoped to tenant with filters and pagination (fails closed on empty tenant_id)."""
+        norm_tenant = (tenant_id or "").strip()
+        if not norm_tenant:
+            return [], 0
         with self._lock:
             # Use cached in-memory entries if available, else SQLite
             filtered: List[Action] = []
@@ -260,7 +298,7 @@ class ActionStore:
             safe_offset = max(0, offset)
 
             for act in reversed(list(self._actions.values())):
-                if act.tenant_id != tenant_id:
+                if act.tenant_id != norm_tenant:
                     continue
                 if workspace_id and act.workspace_id != workspace_id:
                     continue
@@ -285,23 +323,22 @@ class ActionStore:
     def update_status(
         self,
         action_id: str,
-        arg2: Any,
-        arg3: Optional[ActionStatus] = None
+        tenant_id: Any,
+        new_status: Optional[ActionStatus] = None
     ) -> Optional[Action]:
         """
         Transitions an action to a new lifecycle status.
-        Enforces guarded state transitions (Constraint AM).
-        Supports both (action_id, tenant_id, new_status) and (action_id, new_status, tenant_id=None).
+        Enforces strict tenant isolation (tenant_id is mandatory) and guarded
+        state transitions (Constraint AM).
         """
-        if isinstance(arg2, ActionStatus):
-            new_status = arg2
-            tenant_id = None
-        else:
-            tenant_id = str(arg2)
-            new_status = arg3
+        if isinstance(tenant_id, ActionStatus) or not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise ValueError("Explicit non-empty tenant_id is required for action_store.update_status().")
+        if new_status is None:
+            raise ValueError("new_status is required for action_store.update_status().")
+        norm_tenant = tenant_id.strip()
 
         with self._lock:
-            act = self.get_by_id(action_id, tenant_id) if tenant_id else self.find_existing_by_id(action_id)
+            act = self.get_by_id(action_id, norm_tenant)
             if not act:
                 return None
 

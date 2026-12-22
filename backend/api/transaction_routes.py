@@ -129,11 +129,16 @@ def list_transactions(
     offset: int = Query(0, ge=0),
     identity: Identity = Depends(get_current_identity)
 ):
-    """Queries transactions belonging to caller's tenant."""
+    """Queries transactions belonging to caller's tenant and workspace."""
     req_id = f"req_{uuid.uuid4().hex[:8]}"
+    if workspace_id and workspace_id.strip() and workspace_id.strip() != identity.workspace_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot query transactions in another workspace."
+        )
     txs = transaction_service.list_transactions(
         identity=identity,
-        workspace_id=workspace_id,
+        workspace_id=identity.workspace_id,
         status=status_filter,
         limit=limit,
         offset=offset

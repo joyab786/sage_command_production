@@ -10,10 +10,10 @@ They NEVER execute physical actions, write to PLCs, or bypass the Execution Gate
 """
 
 import logging
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 
 try:
-    from core.auth import Identity
+    from core.auth import Identity, require_permission
     from services.digital_twin_service import DigitalTwinService, digital_twin_service
     from data.schemas.digital_twin_contract import (
         StateIngestRequest,
@@ -28,7 +28,7 @@ try:
         ValidationResponse,
     )
 except ModuleNotFoundError:
-    from backend.core.auth import Identity
+    from backend.core.auth import Identity, require_permission
     from backend.services.digital_twin_service import DigitalTwinService, digital_twin_service
     from backend.data.schemas.digital_twin_contract import (
         StateIngestRequest,
@@ -48,27 +48,16 @@ logger = logging.getLogger("sagecommand.digital_twin.api")
 router = APIRouter(prefix="/api/v3/digital-twin", tags=["Digital Twin"])
 
 
-def _get_identity(request: Request) -> Identity:
-    """Extract server-authoritative identity. Never trust client-supplied tenant."""
-    identity = getattr(request.state, "identity", None)
-    if identity:
-        return identity
-    # Fallback for development
-    return Identity(
-        user_id="dev_user",
-        tenant_id="default_tenant",
-        roles=["ADMINISTRATOR"],
-    )
-
-
 # =========================================================================
 # TWIN ENTITY ENDPOINTS
 # =========================================================================
 
 @router.get("/entities/{entity_id}")
-async def get_twin_entity(entity_id: str, request: Request):
+async def get_twin_entity(
+    entity_id: str,
+    identity: Identity = Depends(require_permission("digital_twin.read")),
+):
     """Get current Digital Twin state for an entity."""
-    identity = _get_identity(request)
     twin = digital_twin_service.get_twin_entity(
         tenant_id=identity.tenant_id,
         entity_id=entity_id,
@@ -79,9 +68,12 @@ async def get_twin_entity(entity_id: str, request: Request):
 
 
 @router.get("/entities/{entity_id}/history")
-async def get_twin_history(entity_id: str, request: Request, limit: int = 50):
+async def get_twin_history(
+    entity_id: str,
+    limit: int = 50,
+    identity: Identity = Depends(require_permission("digital_twin.read")),
+):
     """Get historical state versions for an entity."""
-    identity = _get_identity(request)
     history = digital_twin_service.get_state_history(
         tenant_id=identity.tenant_id,
         entity_id=entity_id,
@@ -91,9 +83,11 @@ async def get_twin_history(entity_id: str, request: Request, limit: int = 50):
 
 
 @router.get("/entities/{entity_id}/context")
-async def get_twin_context(entity_id: str, request: Request):
+async def get_twin_context(
+    entity_id: str,
+    identity: Identity = Depends(require_permission("digital_twin.read")),
+):
     """Get Knowledge Graph relationship context for a twin entity."""
-    identity = _get_identity(request)
     context = digital_twin_service.get_entity_context(
         tenant_id=identity.tenant_id,
         entity_id=entity_id,
@@ -106,9 +100,11 @@ async def get_twin_context(entity_id: str, request: Request):
 # =========================================================================
 
 @router.post("/state/ingest")
-async def ingest_state(body: StateIngestRequest, request: Request):
+async def ingest_state(
+    body: StateIngestRequest,
+    identity: Identity = Depends(require_permission("digital_twin.manage")),
+):
     """Ingest observed/derived/simulated state into the Digital Twin."""
-    identity = _get_identity(request)
     success, message, twin = digital_twin_service.ingest_state(
         tenant_id=identity.tenant_id,
         entity_id=body.entity_id,
@@ -132,9 +128,11 @@ async def ingest_state(body: StateIngestRequest, request: Request):
 # =========================================================================
 
 @router.post("/snapshot")
-async def create_snapshot(body: SnapshotCreateRequest, request: Request):
+async def create_snapshot(
+    body: SnapshotCreateRequest,
+    identity: Identity = Depends(require_permission("digital_twin.manage")),
+):
     """Create an immutable point-in-time snapshot."""
-    identity = _get_identity(request)
     snapshot = digital_twin_service.create_snapshot(
         tenant_id=identity.tenant_id,
         snapshot_timestamp=body.snapshot_timestamp,
@@ -147,9 +145,11 @@ async def create_snapshot(body: SnapshotCreateRequest, request: Request):
 
 
 @router.get("/snapshot/{snapshot_id}")
-async def get_snapshot(snapshot_id: str, request: Request):
+async def get_snapshot(
+    snapshot_id: str,
+    identity: Identity = Depends(require_permission("digital_twin.read")),
+):
     """Retrieve an existing snapshot."""
-    identity = _get_identity(request)
     snapshot = digital_twin_service.get_snapshot(
         tenant_id=identity.tenant_id,
         snapshot_id=snapshot_id,
@@ -164,9 +164,11 @@ async def get_snapshot(snapshot_id: str, request: Request):
 # =========================================================================
 
 @router.post("/scenarios")
-async def create_scenario(body: ScenarioCreateRequest, request: Request):
+async def create_scenario(
+    body: ScenarioCreateRequest,
+    identity: Identity = Depends(require_permission("digital_twin.scenario")),
+):
     """Create a simulation scenario isolated from observed state."""
-    identity = _get_identity(request)
     success, message, scenario = digital_twin_service.create_scenario(
         tenant_id=identity.tenant_id,
         base_snapshot_id=body.base_snapshot_id,
@@ -182,9 +184,11 @@ async def create_scenario(body: ScenarioCreateRequest, request: Request):
 
 
 @router.get("/scenarios/{scenario_id}")
-async def get_scenario(scenario_id: str, request: Request):
+async def get_scenario(
+    scenario_id: str,
+    identity: Identity = Depends(require_permission("digital_twin.read")),
+):
     """Retrieve a scenario with its overrides."""
-    identity = _get_identity(request)
     scenario = digital_twin_service.get_scenario(
         tenant_id=identity.tenant_id,
         scenario_id=scenario_id,
@@ -199,9 +203,11 @@ async def get_scenario(scenario_id: str, request: Request):
 # =========================================================================
 
 @router.post("/state/compare")
-async def compare_states(body: StateCompareRequest, request: Request):
+async def compare_states(
+    body: StateCompareRequest,
+    identity: Identity = Depends(require_permission("digital_twin.read")),
+):
     """Compare two twin states deterministically."""
-    identity = _get_identity(request)
     success, message, diffs = digital_twin_service.compare_states(
         tenant_id=identity.tenant_id,
         source_type=body.source_type,
@@ -219,9 +225,10 @@ async def compare_states(body: StateCompareRequest, request: Request):
 # =========================================================================
 
 @router.post("/validate")
-async def validate_consistency(request: Request):
+async def validate_consistency(
+    identity: Identity = Depends(require_permission("digital_twin.read")),
+):
     """Run consistency validation on all twin entities."""
-    identity = _get_identity(request)
     report = digital_twin_service.validate_consistency(
         tenant_id=identity.tenant_id,
     )

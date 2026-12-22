@@ -11,7 +11,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 try:
-    from core.auth import Identity, get_current_identity, require_permission
+    from core.auth import Identity, get_current_identity, require_permission, get_authorized_plants, is_plant_authorized
     from core.config import SAGE_CONFIDENCE_MAX_BATCH_SIZE
     from data.schemas.confidence_uncertainty_contract import (
         ConfidenceUncertaintyRequest,
@@ -31,7 +31,7 @@ try:
         confidence_uncertainty_repository,
     )
 except (ImportError, ModuleNotFoundError):
-    from backend.core.auth import Identity, get_current_identity, require_permission
+    from backend.core.auth import Identity, get_current_identity, require_permission, get_authorized_plants, is_plant_authorized
     from backend.core.config import SAGE_CONFIDENCE_MAX_BATCH_SIZE
     from backend.data.schemas.confidence_uncertainty_contract import (
         ConfidenceUncertaintyRequest,
@@ -78,11 +78,17 @@ async def assess_confidence_uncertainty(
         )
 
     # Plant scope enforcement
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if request.plant_id and request.plant_id not in user.assigned_plants:
+    if request.plant_id and not is_plant_authorized(user, request.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{request.plant_id}'.",
+        )
+    if not request.plant_id:
+        has_wc, allowed_plants = get_authorized_plants(user)
+        if not has_wc and not allowed_plants:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: user not authorized for plant '{request.plant_id}'.",
+                detail="Plant boundary violation: caller has no assigned plants.",
             )
 
     try:
@@ -123,11 +129,17 @@ async def assess_confidence_uncertainty_batch(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Tenant boundary violation in batch payload.",
             )
-        if user.assigned_plants and "*" not in user.assigned_plants:
-            if req.plant_id and req.plant_id not in user.assigned_plants:
+        if req.plant_id and not is_plant_authorized(user, req.plant_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Plant boundary violation in batch item for plant '{req.plant_id}'.",
+            )
+        if not req.plant_id:
+            has_wc, allowed_plants = get_authorized_plants(user)
+            if not has_wc and not allowed_plants:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"Plant boundary violation in batch item for plant '{req.plant_id}'.",
+                    detail="Plant boundary violation: caller has no assigned plants.",
                 )
         results.append(confidence_uncertainty_service.assess(req, actor_id=actor_id))
 
@@ -152,11 +164,17 @@ async def validate_confidence_eligibility(
             detail="Tenant boundary violation: cannot validate evidence across tenant partitions.",
         )
 
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if request.plant_id and request.plant_id not in user.assigned_plants:
+    if request.plant_id and not is_plant_authorized(user, request.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{request.plant_id}'.",
+        )
+    if not request.plant_id:
+        has_wc, allowed_plants = get_authorized_plants(user)
+        if not has_wc and not allowed_plants:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: user not authorized for plant '{request.plant_id}'.",
+                detail="Plant boundary violation: caller has no assigned plants.",
             )
 
     try:
@@ -181,13 +199,26 @@ async def get_entity_confidence_summary(
 ):
     """
     Retrieves authorized confidence and uncertainty summaries for a target entity.
+    Enforces caller plant assignment scope (fails closed when no plants assigned).
     """
+    has_wc, allowed_plants = get_authorized_plants(user)
+    if not has_wc and not allowed_plants:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Plant boundary violation: caller has no assigned plants.",
+        )
+
     summaries = confidence_uncertainty_repository.list_history(
         target_id=entity_id,
         tenant_id=user.tenant_id,
         target_type=target_type,
         limit=limit,
     )
+    if not has_wc:
+        summaries = [
+            s for s in summaries
+            if s.plant_id is None or s.plant_id in allowed_plants
+        ]
     return summaries
 
 
@@ -210,12 +241,11 @@ async def get_assessment_evidence(
             detail=f"Assessment '{assessment_id}' not found.",
         )
 
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if result.plant_id and result.plant_id not in user.assigned_plants:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
-            )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
+        )
 
     return result.supporting_evidence + result.conflicting_evidence
 
@@ -240,12 +270,11 @@ async def get_assessment_history(
             detail=f"Assessment '{assessment_id}' not found.",
         )
 
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if curr.plant_id and curr.plant_id not in user.assigned_plants:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: user not authorized for plant '{curr.plant_id}'.",
-            )
+    if curr.plant_id and not is_plant_authorized(user, curr.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{curr.plant_id}'.",
+        )
 
     return confidence_uncertainty_repository.list_history(
         target_id=curr.target_id,
@@ -274,12 +303,11 @@ async def get_assessment(
             detail=f"Assessment '{assessment_id}' not found.",
         )
 
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if result.plant_id and result.plant_id not in user.assigned_plants:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
-            )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
+        )
 
     return result
 
@@ -300,17 +328,44 @@ async def list_assessments(
     """
     Paginated listing of confidence assessments within authorized scope.
     """
-    # Restrict plant if user is plant-scoped
-    effective_plant = plant_id
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if plant_id:
-            if plant_id not in user.assigned_plants:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"Plant boundary violation: user not authorized for plant '{plant_id}'.",
+    # Restrict plant strictly (fail-closed on empty/missing assigned_plants)
+    has_wc, allowed_plants = get_authorized_plants(user)
+    if plant_id:
+        if not is_plant_authorized(user, plant_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Plant boundary violation: user not authorized for plant '{plant_id}'.",
+            )
+        effective_plant = plant_id
+    elif has_wc:
+        effective_plant = None
+    elif not allowed_plants:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Plant boundary violation: caller has no assigned plants.",
+        )
+    elif len(allowed_plants) == 1:
+        effective_plant = allowed_plants[0]
+    else:
+        items = []
+        for p in allowed_plants:
+            items.extend(
+                confidence_uncertainty_repository.list_assessments(
+                    tenant_id=user.tenant_id,
+                    workspace_id=workspace_id,
+                    plant_id=p,
+                    target_type=target_type,
+                    limit=limit + offset,
+                    offset=0,
                 )
-        else:
-            effective_plant = user.assigned_plants[0] if user.assigned_plants else None
+            )
+        paged = items[offset : offset + limit]
+        return ConfidenceUncertaintyListResponse(
+            items=paged,
+            total_count=len(items),
+            limit=limit,
+            offset=offset,
+        )
 
     items = confidence_uncertainty_repository.list_assessments(
         tenant_id=user.tenant_id,

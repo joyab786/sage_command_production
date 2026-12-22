@@ -1078,7 +1078,7 @@ class DatabaseConnectionGateway:
         is_admin = (
             "administrator" in user_roles
             or "security_admin" in user_roles
-            or identity.clearance_level >= 3
+            or "database.connection.admin" in [p.lower() for p in getattr(identity, "permissions", [])]
             or "system:admin" in [p.lower() for p in getattr(identity, "permissions", [])]
         )
 

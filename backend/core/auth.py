@@ -9,7 +9,7 @@ import uuid
 import time
 import jwt
 from abc import ABC, abstractmethod
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 from pydantic import BaseModel, Field
 from fastapi import Request, HTTPException, Depends, status, Security
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -17,6 +17,8 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 try:
     from core.config import (
         SAGE_ENV,
+        SAGE_DEBUG,
+        SAGE_ALLOWED_ORIGINS,
         SAGE_AUTH_ENABLED,
         SAGE_AUTH_PROVIDER,
         SAGE_SECRET_KEY,
@@ -39,6 +41,8 @@ try:
 except ModuleNotFoundError:
     from backend.core.config import (
         SAGE_ENV,
+        SAGE_DEBUG,
+        SAGE_ALLOWED_ORIGINS,
         SAGE_AUTH_ENABLED,
         SAGE_AUTH_PROVIDER,
         SAGE_SECRET_KEY,
@@ -74,26 +78,40 @@ DEV_MOCK_TOKENS = {
 
 
 class Identity(BaseModel):
-    """Authenticated user/session identity context."""
-    user_id: str = Field(default="user_dev_01")
-    tenant_id: str = Field(default="tenant_default")
-    workspace_id: str = Field(default="workspace_default")
-    roles: List[str] = Field(default_factory=lambda: ["operator", "manager"])
-    permissions: List[str] = Field(default_factory=lambda: ["read", "write", "execute"])
+    """Authenticated user/session identity context.
+
+    Fail-closed / least-privilege defaults ensure missing fields can NEVER
+    grant default tenant/workspace scope, roles, permissions, wildcard plant
+    access, or active status.
+    """
+    user_id: str = Field(default="")
+    tenant_id: str = Field(default="")
+    workspace_id: str = Field(default="")
+    roles: List[str] = Field(default_factory=list)
+    permissions: List[str] = Field(default_factory=list)
     session_id: Optional[str] = Field(default=None)
-    authentication_method: str = Field(default="dev_auth")
-    status: str = Field(default="ACTIVE")
-    assigned_plants: Optional[List[str]] = Field(default_factory=lambda: ["*"])
+    authentication_method: str = Field(default="unauthenticated")
+    status: str = Field(default="PENDING")
+    assigned_plants: Optional[List[str]] = Field(default_factory=list)
     clearance_level: int = Field(default=1)
     is_server_authoritative: bool = Field(default=False)
 
     def to_user_identity(self) -> UserIdentity:
-        """Converts Identity to canonical UserIdentity for RBAC/ABAC evaluation."""
-        user_status = UserStatus.ACTIVE
+        """Converts Identity to canonical UserIdentity for RBAC/ABAC evaluation.
+
+        Fails closed: unrecognized/corrupt account status maps to UserStatus.REVOKED.
+        """
+        raw_status = (self.status or "").strip().upper()
         try:
-            user_status = UserStatus(self.status.upper())
+            user_status = UserStatus(raw_status)
         except (ValueError, KeyError):
-            user_status = UserStatus.ACTIVE
+            user_status = UserStatus.REVOKED
+
+        raw_plants = self.assigned_plants
+        if isinstance(raw_plants, (list, tuple, set)):
+            normalized_plants = [str(p).strip() for p in raw_plants if isinstance(p, str) and p.strip()]
+        else:
+            normalized_plants = []
 
         return UserIdentity(
             user_id=self.user_id,
@@ -101,8 +119,8 @@ class Identity(BaseModel):
             workspace_id=self.workspace_id,
             session_id=self.session_id,
             status=user_status,
-            roles=[r.upper() for r in self.roles],
-            assigned_plants=self.assigned_plants or [],
+            roles=[r.strip().upper() for r in (self.roles or []) if isinstance(r, str) and r.strip()],
+            assigned_plants=normalized_plants,
             clearance_level=self.clearance_level
         )
 
@@ -150,6 +168,7 @@ class DevAuthenticationProvider(AuthenticationProvider):
                 roles=["operator", "manager"],
                 assigned_plants=["plant_A"],
                 clearance_level=2,
+                status="ACTIVE",
                 authentication_method="dev_auth",
                 is_server_authoritative=True
             )
@@ -162,39 +181,46 @@ class DevAuthenticationProvider(AuthenticationProvider):
                 roles=["operator", "manager"],
                 assigned_plants=["plant_B"],
                 clearance_level=2,
+                status="ACTIVE",
                 authentication_method="dev_auth",
                 is_server_authoritative=True
             )
 
-        # Standard dev role profiles
+        # Standard dev role profiles (explicit tenant/workspace/status required under fail-closed defaults)
         if token == "operator_token":
             return Identity(
                 user_id="op_123",
+                tenant_id="tenant_default",
+                workspace_id="workspace_default",
                 roles=["operator"],
                 permissions=["read"],
                 assigned_plants=["plant_01"],
                 clearance_level=1,
+                status="ACTIVE",
                 authentication_method="dev_auth",
                 is_server_authoritative=False
             )
         if token == "manager_token":
             return Identity(
                 user_id="mgr_456",
+                tenant_id="tenant_default",
+                workspace_id="workspace_default",
                 roles=["operator", "manager", "plant_manager"],
                 permissions=["read", "write", "execute"],
                 clearance_level=2,
                 assigned_plants=["plant_01", "plant_mumbai", "*"],
+                status="ACTIVE",
                 authentication_method="dev_auth",
                 is_server_authoritative=False
             )
         if token == "admin_token":
-            return Identity(user_id="admin_01", roles=["administrator"], clearance_level=3, assigned_plants=["*"], authentication_method="dev_auth", is_server_authoritative=False)
+            return Identity(user_id="admin_01", tenant_id="tenant_default", workspace_id="workspace_default", roles=["administrator"], clearance_level=3, assigned_plants=["*"], status="ACTIVE", authentication_method="dev_auth", is_server_authoritative=False)
         if token == "security_token":
-            return Identity(user_id="sec_admin_01", roles=["security_admin"], clearance_level=3, assigned_plants=["*"], authentication_method="dev_auth", is_server_authoritative=False)
+            return Identity(user_id="sec_admin_01", tenant_id="tenant_default", workspace_id="workspace_default", roles=["security_admin"], clearance_level=3, assigned_plants=["*"], status="ACTIVE", authentication_method="dev_auth", is_server_authoritative=False)
         if token == "viewer_token":
-            return Identity(user_id="view_01", roles=["viewer"], clearance_level=1, assigned_plants=["plant_01"], authentication_method="dev_auth", is_server_authoritative=False)
+            return Identity(user_id="view_01", tenant_id="tenant_default", workspace_id="workspace_default", roles=["viewer"], clearance_level=1, assigned_plants=["plant_01"], status="ACTIVE", authentication_method="dev_auth", is_server_authoritative=False)
         if token == "safety_token":
-            return Identity(user_id="safety_01", roles=["safety_manager"], clearance_level=2, assigned_plants=["plant_01"], authentication_method="dev_auth", is_server_authoritative=False)
+            return Identity(user_id="safety_01", tenant_id="tenant_default", workspace_id="workspace_default", roles=["safety_manager"], clearance_level=2, assigned_plants=["plant_01"], status="ACTIVE", authentication_method="dev_auth", is_server_authoritative=False)
 
         # If a token has standard 3-part JWT structure, validate it cryptographically
         if token and token.count(".") == 2:
@@ -206,7 +232,7 @@ class DevAuthenticationProvider(AuthenticationProvider):
             log_security_event("LOGIN_FAILURE", {"reason": "Unknown development authentication token"}, severity="WARNING")
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid authentication token.")
 
-        return Identity(user_id="dev_operator", roles=["operator", "manager"], authentication_method="dev_mode", is_server_authoritative=False)
+        return Identity(user_id="dev_operator", tenant_id="tenant_default", workspace_id="workspace_default", roles=["operator", "manager"], assigned_plants=["plant_01"], status="ACTIVE", authentication_method="dev_mode", is_server_authoritative=False)
 
     def authenticate_request(self, request: Request) -> Identity:
         if IS_PRODUCTION:
@@ -214,11 +240,11 @@ class DevAuthenticationProvider(AuthenticationProvider):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Development authentication provider is disabled in production.")
         auth_header = request.headers.get("Authorization")
         if auth_header and auth_header.startswith("Bearer "):
-            token = auth_header.split(" ")[1]
+            token = auth_header.split(" ", 1)[1].strip()
             return self.authenticate_token(token)
         if SAGE_AUTH_ENABLED:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication credentials required.")
-        return Identity(user_id="dev_operator", roles=["operator", "manager"], authentication_method="dev_mode", is_server_authoritative=False)
+        return Identity(user_id="dev_operator", tenant_id="tenant_default", workspace_id="workspace_default", roles=["operator", "manager"], assigned_plants=["plant_01"], status="ACTIVE", authentication_method="dev_mode", is_server_authoritative=False)
 
 
 class JWTAuthenticationProvider(AuthenticationProvider):
@@ -248,9 +274,13 @@ class JWTAuthenticationProvider(AuthenticationProvider):
         self.session_claim = session_claim or SAGE_AUTH_SESSION_CLAIM or "session_id"
 
     def authenticate_token(self, token: str) -> Identity:
-        if not token:
+        if not token or not isinstance(token, str):
             log_security_event("LOGIN_FAILURE", {"reason": "Missing JWT token"}, severity="WARNING")
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication token required.")
+
+        if len(token) > 8192:
+            log_security_event("LOGIN_FAILURE", {"reason": "JWT token exceeds maximum permitted length"}, severity="WARNING")
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid authentication token.")
 
         # Rejection of explicit invalid or expired tokens
         if token in ("invalid_token", "expired_token"):
@@ -260,15 +290,20 @@ class JWTAuthenticationProvider(AuthenticationProvider):
         # Backward compatibility for existing unit tests running with mock tokens when NOT in production
         if not IS_PRODUCTION and SAGE_AUTH_PROVIDER != "jwt":
             if token == "manager_token":
-                return Identity(user_id="prod_mgr", roles=["operator", "manager", "plant_manager"], authentication_method="jwt", clearance_level=2, is_server_authoritative=False)
+                return Identity(user_id="prod_mgr", tenant_id="tenant_default", workspace_id="workspace_default", roles=["operator", "manager", "plant_manager"], assigned_plants=["plant_01", "*"], status="ACTIVE", authentication_method="jwt", clearance_level=2, is_server_authoritative=False)
             if token == "operator_token":
-                return Identity(user_id="prod_op", roles=["operator"], authentication_method="jwt", clearance_level=1, is_server_authoritative=False)
+                return Identity(user_id="prod_op", tenant_id="tenant_default", workspace_id="workspace_default", roles=["operator"], assigned_plants=["plant_01"], status="ACTIVE", authentication_method="jwt", clearance_level=1, is_server_authoritative=False)
             if token == "admin_token":
-                return Identity(user_id="prod_admin", roles=["administrator"], authentication_method="jwt", clearance_level=3, is_server_authoritative=False)
+                return Identity(user_id="prod_admin", tenant_id="tenant_default", workspace_id="workspace_default", roles=["administrator"], assigned_plants=["*"], status="ACTIVE", authentication_method="jwt", clearance_level=3, is_server_authoritative=False)
             if token == "security_token":
-                return Identity(user_id="prod_sec", roles=["security_admin"], authentication_method="jwt", clearance_level=3, is_server_authoritative=False)
+                return Identity(user_id="prod_sec", tenant_id="tenant_default", workspace_id="workspace_default", roles=["security_admin"], assigned_plants=["*"], status="ACTIVE", authentication_method="jwt", clearance_level=3, is_server_authoritative=False)
             if token == "viewer_token":
-                return Identity(user_id="prod_view", roles=["viewer"], authentication_method="jwt", clearance_level=1, is_server_authoritative=False)
+                return Identity(user_id="prod_view", tenant_id="tenant_default", workspace_id="workspace_default", roles=["viewer"], assigned_plants=["plant_01"], status="ACTIVE", authentication_method="jwt", clearance_level=1, is_server_authoritative=False)
+
+        # Reject empty signing key before decoding
+        if not self.secret_key or not self.secret_key.strip():
+            log_security_event("LOGIN_FAILURE", {"reason": "JWT signing key not configured"}, severity="CRITICAL")
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication provider misconfigured.")
 
         # Real Cryptographic JWT Verification
         try:
@@ -290,6 +325,7 @@ class JWTAuthenticationProvider(AuthenticationProvider):
             decode_options = {
                 "verify_signature": True,
                 "verify_exp": True,
+                "verify_nbf": True,
                 "verify_iss": True,
                 "verify_aud": True,
                 "require": ["exp", "iss", "aud", "sub"]
@@ -298,6 +334,7 @@ class JWTAuthenticationProvider(AuthenticationProvider):
             decode_options = {
                 "verify_signature": True,
                 "verify_exp": True,
+                "verify_nbf": True,
                 "require": ["exp", "sub"]
             }
 
@@ -333,16 +370,20 @@ class JWTAuthenticationProvider(AuthenticationProvider):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="JWT authentication failed.")
 
         user_id = payload.get("sub")
-        if not user_id or not isinstance(user_id, str):
+        if not user_id or not isinstance(user_id, str) or not user_id.strip():
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or invalid required 'sub' claim in JWT.")
+        user_id = user_id.strip()
 
         tenant_id_val = payload.get("tenant_id")
         if tenant_id_val is not None:
             if not isinstance(tenant_id_val, str) or not tenant_id_val.strip():
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'tenant_id' claim in JWT token.")
             tenant_id = tenant_id_val.strip()
+        elif IS_PRODUCTION:
+            log_security_event("LOGIN_FAILURE", {"reason": "Missing required tenant_id claim in production JWT"}, severity="WARNING")
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing required 'tenant_id' claim in JWT.")
         else:
-            tenant_id = "tenant_default"
+            tenant_id = ""
 
         workspace_id_val = payload.get("workspace_id")
         if workspace_id_val is not None:
@@ -350,8 +391,11 @@ class JWTAuthenticationProvider(AuthenticationProvider):
                 log_security_event("LOGIN_FAILURE", {"reason": "Malformed workspace_id claim in JWT"}, severity="WARNING")
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'workspace_id' claim in JWT token.")
             workspace_id = workspace_id_val.strip()
+        elif IS_PRODUCTION:
+            log_security_event("LOGIN_FAILURE", {"reason": "Missing required workspace_id claim in production JWT"}, severity="WARNING")
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing required 'workspace_id' claim in JWT.")
         else:
-            workspace_id = "workspace_default"
+            workspace_id = ""
 
         # Security Hardening: Session derived strictly from configured claim name,
         # with fallback to OIDC 'sid' claim when default claim ('session_id') is used.
@@ -369,17 +413,20 @@ class JWTAuthenticationProvider(AuthenticationProvider):
         roles_val = payload.get("roles")
         if roles_val is not None:
             if isinstance(roles_val, str):
-                roles = [roles_val]
-            elif isinstance(roles_val, list):
-                if not all(isinstance(r, str) for r in roles_val):
-                    log_security_event("LOGIN_FAILURE", {"reason": "Malformed roles claim in JWT (non-string element)"}, severity="WARNING")
+                if not roles_val.strip():
                     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'roles' claim in JWT token.")
-                roles = roles_val
+                roles = [roles_val.strip()]
+            elif isinstance(roles_val, list):
+                if not all(isinstance(r, str) and r.strip() for r in roles_val):
+                    log_security_event("LOGIN_FAILURE", {"reason": "Malformed roles claim in JWT (invalid element)"}, severity="WARNING")
+                    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'roles' claim in JWT token.")
+                roles = [r.strip() for r in roles_val]
             else:
                 log_security_event("LOGIN_FAILURE", {"reason": "Malformed roles claim in JWT (not a list or string)"}, severity="WARNING")
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'roles' claim in JWT token.")
         else:
-            roles = ["operator"]
+            # Fail closed: missing roles grants NO default operational/admin role
+            roles = []
 
         clearance_val = payload.get("clearance_level")
         if clearance_val is not None:
@@ -393,19 +440,36 @@ class JWTAuthenticationProvider(AuthenticationProvider):
         plants_val = payload.get("assigned_plants")
         if plants_val is not None:
             if isinstance(plants_val, str):
-                assigned_plants = [plants_val]
-            elif isinstance(plants_val, list):
-                if not all(isinstance(p, str) for p in plants_val):
-                    log_security_event("LOGIN_FAILURE", {"reason": "Malformed assigned_plants claim in JWT (non-string element)"}, severity="WARNING")
+                if not plants_val.strip():
                     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'assigned_plants' claim in JWT token.")
-                assigned_plants = plants_val
+                assigned_plants = [plants_val.strip()]
+            elif isinstance(plants_val, list):
+                if not all(isinstance(p, str) and p.strip() for p in plants_val):
+                    log_security_event("LOGIN_FAILURE", {"reason": "Malformed assigned_plants claim in JWT (invalid element)"}, severity="WARNING")
+                    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'assigned_plants' claim in JWT token.")
+                assigned_plants = [p.strip() for p in plants_val]
             else:
                 log_security_event("LOGIN_FAILURE", {"reason": "Malformed assigned_plants claim in JWT (not a list or string)"}, severity="WARNING")
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'assigned_plants' claim in JWT token.")
         else:
-            assigned_plants = ["plant_01"]
+            # Fail closed: missing assigned_plants grants NO plant access (never defaults to plant_01 or '*')
+            assigned_plants = []
 
-        status_val = str(payload.get("status", "ACTIVE"))
+        raw_status = payload.get("status")
+        if raw_status is not None:
+            if not isinstance(raw_status, str) or not raw_status.strip():
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'status' claim in JWT token.")
+            status_val = raw_status.strip().upper()
+            try:
+                parsed_status = UserStatus(status_val)
+            except ValueError:
+                log_security_event("LOGIN_FAILURE", {"reason": f"Unrecognized status claim '{status_val}' in JWT"}, severity="WARNING")
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid 'status' claim in JWT token.")
+            if parsed_status != UserStatus.ACTIVE:
+                log_security_event("LOGIN_FAILURE", {"reason": f"Inactive user status '{status_val}' rejected"}, severity="WARNING")
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"User account is '{status_val}'. Only ACTIVE accounts are permitted.")
+        else:
+            status_val = "ACTIVE"
 
         return Identity(
             user_id=user_id,
@@ -413,6 +477,7 @@ class JWTAuthenticationProvider(AuthenticationProvider):
             workspace_id=workspace_id,
             session_id=session_id,
             roles=roles,
+            permissions=[],
             clearance_level=clearance_level,
             assigned_plants=assigned_plants,
             status=status_val,
@@ -446,7 +511,16 @@ def get_current_identity(
     if credentials and isinstance(credentials, HTTPAuthorizationCredentials):
         identity = provider.authenticate_token(credentials.credentials)
     elif not SAGE_AUTH_ENABLED and not IS_PRODUCTION and not request.headers.get("Authorization"):
-        identity = Identity(user_id="dev_user", roles=["operator", "manager"], is_server_authoritative=False)
+        identity = Identity(
+            user_id="dev_user",
+            tenant_id="tenant_default",
+            workspace_id="workspace_default",
+            roles=["operator", "manager"],
+            assigned_plants=["plant_01"],
+            status="ACTIVE",
+            authentication_method="dev_mode",
+            is_server_authoritative=False
+        )
     else:
         identity = provider.authenticate_request(request)
 
@@ -482,8 +556,28 @@ def get_current_identity(
 
 
 def require_role(required_role: str):
-    """FastAPI Dependency Factory: Enforces legacy role authorization check."""
+    """FastAPI Dependency Factory: Enforces legacy role authorization check with active-status and scope guards."""
     def role_checker(identity: Identity = Depends(get_current_identity)) -> Identity:
+        if (identity.status or "").strip().upper() != "ACTIVE":
+            log_security_event(
+                "AUTHORIZATION_FAILURE",
+                {"user_id": identity.user_id, "reason": f"Inactive status '{identity.status}'", "required_role": required_role},
+                severity="WARNING"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Account is not ACTIVE."
+            )
+        if not identity.tenant_id or not identity.tenant_id.strip() or not identity.workspace_id or not identity.workspace_id.strip():
+            log_security_event(
+                "AUTHORIZATION_FAILURE",
+                {"user_id": identity.user_id, "reason": "Missing tenant or workspace scope", "required_role": required_role},
+                severity="WARNING"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Authoritative tenant and workspace scope required."
+            )
         # Check if role matches directly or through upper/lowercase
         user_roles = [r.upper() for r in identity.roles]
         if required_role.upper() not in user_roles and required_role.lower() not in [r.lower() for r in identity.roles]:
@@ -509,8 +603,14 @@ def require_permission(required_permission: str):
         request: Request,
         identity: Identity = Depends(get_current_identity)
     ) -> Identity:
-        # Target plant if specified in request headers
-        plant_id = request.headers.get("X-Plant-ID") or request.headers.get("x-plant-id")
+        # Target plant if specified in request headers (cannot be wildcard '*')
+        raw_plant_id = request.headers.get("X-Plant-ID") or request.headers.get("x-plant-id")
+        plant_id = raw_plant_id.strip() if isinstance(raw_plant_id, str) and raw_plant_id.strip() else None
+        if plant_id == "*":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"error": "FORBIDDEN", "reason_code": AuthzReasonCode.PLANT_SCOPE_DENIED.value, "message": "Wildcard plant header is prohibited."}
+            )
         
         scope = AuthorizationScope(
             tenant_id=identity.tenant_id,
@@ -556,6 +656,39 @@ def require_permission(required_permission: str):
     return permission_checker
 
 
+def get_authorized_plants(identity: Identity) -> Tuple[bool, List[str]]:
+    """Returns (has_explicit_wildcard, sorted_explicit_plant_ids).
+
+    Strictly fail-closed: missing, None, or empty assigned_plants yields (False, []).
+    """
+    raw = getattr(identity, "assigned_plants", None)
+    if not isinstance(raw, (list, tuple, set)):
+        return False, []
+    cleaned = [p.strip() for p in raw if isinstance(p, str) and p.strip()]
+    if "*" in cleaned:
+        return True, []
+    return False, sorted(set(cleaned))
+
+
+def is_plant_authorized(identity: Identity, plant_id: Optional[str]) -> bool:
+    """Validates a requested target plant against an identity's explicit assignments.
+
+    - Empty/missing target plant -> False.
+    - Wildcard target '*' -> False (callers cannot request global scope).
+    - Empty/missing assigned_plants -> False (never defaults to wildcard).
+    - Explicit '*' in assigned_plants -> True.
+    """
+    if plant_id is None or not str(plant_id).strip():
+        return False
+    target = str(plant_id).strip()
+    if target == "*":
+        return False
+    has_wildcard, plants = get_authorized_plants(identity)
+    if has_wildcard:
+        return True
+    return bool(plants) and target in plants
+
+
 def verify_production_boot_guards() -> None:
     """
     Production Startup Boot Guard.
@@ -593,14 +726,24 @@ def verify_production_boot_guards() -> None:
     if len(SAGE_SECRET_KEY.encode("utf-8")) < 32:
         raise RuntimeError("Production boot guard failed: SAGE_SECRET_KEY must be at least 32 bytes in production.")
 
-    # 5. Production algorithms: HS256 only, "none" never allowed
+    # 5. Production algorithms: HS256 only, "none" and RS256 rejected explicitly (never silently rewritten)
+    if not SAGE_JWT_ALGORITHMS:
+        raise RuntimeError("Production boot guard failed: SAGE_JWT_ALGORITHMS must be non-empty in production.")
     for alg in SAGE_JWT_ALGORITHMS:
         if alg.lower() == "none":
             raise RuntimeError("Production boot guard failed: Algorithm 'none' is never allowed.")
         if alg != "HS256":
             raise RuntimeError(f"Production boot guard failed: Unsupported production algorithm '{alg}'. Production algorithms: HS256 only (RS256 deferred until JWKS).")
 
-    # 6. DEV_MOCK_TOKENS are unreachable
+    # 6. Debug mode forbidden in production
+    if SAGE_DEBUG:
+        raise RuntimeError("Production boot guard failed: SAGE_DEBUG must be False in production.")
+
+    # 7. Wildcard CORS origins forbidden in production
+    if any(o.strip() == "*" for o in (SAGE_ALLOWED_ORIGINS or [])):
+        raise RuntimeError("Production boot guard failed: Wildcard '*' in SAGE_ALLOWED_ORIGINS is prohibited in production.")
+
+    # 8. DEV_MOCK_TOKENS are unreachable
     provider = get_auth_provider()
     if not isinstance(provider, JWTAuthenticationProvider):
         raise RuntimeError(f"Production boot guard failed: Active auth provider {type(provider).__name__} is not JWTAuthenticationProvider.")

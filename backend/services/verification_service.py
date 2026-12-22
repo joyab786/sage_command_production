@@ -212,16 +212,16 @@ class VerificationService:
         self.memory_repo = OrganizationalMemoryRepository()
 
     def _get_authorized_plants(self, identity: Identity) -> Set[str]:
-        """Extracts authorized plant IDs from caller identity."""
-        if hasattr(identity, "assigned_plants") and identity.assigned_plants:
-            return set(identity.assigned_plants)
-        if hasattr(identity, "plants") and identity.plants:
-            return set(identity.plants)
-        if hasattr(identity, "plant_id") and identity.plant_id:
-            return {identity.plant_id}
-        # Admins or system roles may have wildcard
-        if any(r in ("ADMINISTRATOR", "admin", "SUPERADMIN") for r in identity.roles):
-            return {"*"}
+        """Extracts explicit authorized plant IDs from caller identity.
+
+        Strictly fail-closed: empty/missing assigned_plants NEVER grants wildcard '*'
+        merely because the caller holds an admin role name.
+        """
+        raw = getattr(identity, "assigned_plants", None)
+        if isinstance(raw, (list, tuple, set)):
+            cleaned = {str(p).strip() for p in raw if isinstance(p, str) and str(p).strip()}
+            if cleaned:
+                return cleaned
         return set()
 
     def _validate_scope_authority(self, identity: Identity, target_plant_id: Optional[str] = None) -> None:

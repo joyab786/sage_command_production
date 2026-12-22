@@ -562,6 +562,8 @@ class VerificationTriggerCoordinator:
                 "verifications.write",
             ],
             clearance_level=2,
+            status="ACTIVE",
+            authentication_method="internal_service",
             is_server_authoritative=True,
         )
 

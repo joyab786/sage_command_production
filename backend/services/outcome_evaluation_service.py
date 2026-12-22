@@ -247,16 +247,45 @@ class OutcomeEvaluationService:
         prediction_type: Optional[PredictionType] = None,
         limit: int = 50,
     ) -> List[PredictionSnapshot]:
-        """Lists prediction snapshots scoped to caller."""
+        """Lists prediction snapshots strictly scoped to caller's authorized plants."""
         if plant_id:
             self._validate_plant_access(identity, plant_id)
-        return self.repository.list_prediction_snapshots(
-            tenant_id=identity.tenant_id,
-            workspace_id=identity.workspace_id,
-            plant_id=plant_id,
-            prediction_type=prediction_type,
-            limit=limit,
-        )
+            return self.repository.list_prediction_snapshots(
+                tenant_id=identity.tenant_id,
+                workspace_id=identity.workspace_id,
+                plant_id=plant_id,
+                prediction_type=prediction_type,
+                limit=limit,
+            )
+        has_wildcard, allowed_plants = self._extract_plant_scope(identity)
+        if has_wildcard:
+            return self.repository.list_prediction_snapshots(
+                tenant_id=identity.tenant_id,
+                workspace_id=identity.workspace_id,
+                plant_id=None,
+                prediction_type=prediction_type,
+                limit=limit,
+            )
+        if not allowed_plants:
+            raise OutcomeEvaluationScopeMismatchError(
+                f"Plant scope denied: identity '{identity.user_id}' has no assigned plants."
+            )
+        results: List[PredictionSnapshot] = []
+        seen = set()
+        for p_id in allowed_plants:
+            for item in self.repository.list_prediction_snapshots(
+                tenant_id=identity.tenant_id,
+                workspace_id=identity.workspace_id,
+                plant_id=p_id,
+                prediction_type=prediction_type,
+                limit=limit,
+            ):
+                if item.plant_id == p_id and item.prediction_id not in seen:
+                    seen.add(item.prediction_id)
+                    results.append(item)
+        results.sort(key=lambda s: s.prediction_id or "")
+        results.sort(key=lambda s: s.created_at or "", reverse=True)
+        return results[:limit]
 
     # -------------------------------------------------------------------------
     # 2. OBSERVED OUTCOME OPERATIONS & AUTHORITATIVE VERIFICATION
@@ -311,9 +340,9 @@ class OutcomeEvaluationService:
             ):
                 return False, "PREDICTION_SCOPE_MISMATCH", auth_record
 
-        # Caller authorization
-        assigned_plants = getattr(identity, "assigned_plants", ["*"]) or ["*"]
-        if "*" not in assigned_plants and auth_record["plant_id"] not in assigned_plants:
+        # Caller authorization (fail closed: empty/missing assigned_plants denies access)
+        has_wildcard, allowed_plants = self._extract_plant_scope(identity)
+        if not has_wildcard and auth_record["plant_id"] not in allowed_plants:
             return False, "CALLER_PLANT_UNAUTHORIZED", auth_record
 
         # Diagnostic check: Diagnostic verification cannot verify an outcome or establish learning eligibility
@@ -465,17 +494,48 @@ class OutcomeEvaluationService:
         plant_id: Optional[str] = None,
         limit: int = 50,
     ) -> List[ObservedOutcome]:
-        """Lists observed outcomes within caller's scope."""
+        """Lists observed outcomes strictly scoped to caller's authorized plants."""
         if plant_id:
             self._validate_plant_access(identity, plant_id)
-        return self.repository.list_observed_outcomes(
-            tenant_id=identity.tenant_id,
-            workspace_id=identity.workspace_id,
-            target_reference=target_reference,
-            prediction_id=prediction_id,
-            plant_id=plant_id,
-            limit=limit,
-        )
+            return self.repository.list_observed_outcomes(
+                tenant_id=identity.tenant_id,
+                workspace_id=identity.workspace_id,
+                target_reference=target_reference,
+                prediction_id=prediction_id,
+                plant_id=plant_id,
+                limit=limit,
+            )
+        has_wildcard, allowed_plants = self._extract_plant_scope(identity)
+        if has_wildcard:
+            return self.repository.list_observed_outcomes(
+                tenant_id=identity.tenant_id,
+                workspace_id=identity.workspace_id,
+                target_reference=target_reference,
+                prediction_id=prediction_id,
+                plant_id=None,
+                limit=limit,
+            )
+        if not allowed_plants:
+            raise OutcomeEvaluationScopeMismatchError(
+                f"Plant scope denied: identity '{identity.user_id}' has no assigned plants."
+            )
+        results: List[ObservedOutcome] = []
+        seen = set()
+        for p_id in allowed_plants:
+            for item in self.repository.list_observed_outcomes(
+                tenant_id=identity.tenant_id,
+                workspace_id=identity.workspace_id,
+                target_reference=target_reference,
+                prediction_id=prediction_id,
+                plant_id=p_id,
+                limit=limit,
+            ):
+                if item.plant_id == p_id and item.outcome_id not in seen:
+                    seen.add(item.outcome_id)
+                    results.append(item)
+        results.sort(key=lambda o: o.outcome_id or "")
+        results.sort(key=lambda o: o.observed_at or "", reverse=True)
+        return results[:limit]
 
     # -------------------------------------------------------------------------
     # 3. DETERMINISTIC OUTCOME ELIGIBILITY POLICY
@@ -853,20 +913,57 @@ class OutcomeEvaluationService:
         window_start: Optional[str] = None,
         window_end: Optional[str] = None,
     ) -> List[PredictionOutcomeEvaluation]:
-        """Lists evaluations within authorized scope."""
+        """Lists evaluations strictly scoped to caller's authorized plants."""
         if plant_id:
             self._validate_plant_access(identity, plant_id)
-        return self.repository.list_evaluations(
-            tenant_id=identity.tenant_id,
-            workspace_id=identity.workspace_id,
-            plant_id=plant_id,
-            prediction_type=prediction_type,
-            data_mode=data_mode,
-            eligible_only=eligible_only,
-            limit=limit,
-            window_start=window_start,
-            window_end=window_end,
-        )
+            return self.repository.list_evaluations(
+                tenant_id=identity.tenant_id,
+                workspace_id=identity.workspace_id,
+                plant_id=plant_id,
+                prediction_type=prediction_type,
+                data_mode=data_mode,
+                eligible_only=eligible_only,
+                limit=limit,
+                window_start=window_start,
+                window_end=window_end,
+            )
+        has_wildcard, allowed_plants = self._extract_plant_scope(identity)
+        if has_wildcard:
+            return self.repository.list_evaluations(
+                tenant_id=identity.tenant_id,
+                workspace_id=identity.workspace_id,
+                plant_id=None,
+                prediction_type=prediction_type,
+                data_mode=data_mode,
+                eligible_only=eligible_only,
+                limit=limit,
+                window_start=window_start,
+                window_end=window_end,
+            )
+        if not allowed_plants:
+            raise OutcomeEvaluationScopeMismatchError(
+                f"Plant scope denied: identity '{identity.user_id}' has no assigned plants."
+            )
+        results: List[PredictionOutcomeEvaluation] = []
+        seen = set()
+        for p_id in allowed_plants:
+            for ev in self.repository.list_evaluations(
+                tenant_id=identity.tenant_id,
+                workspace_id=identity.workspace_id,
+                plant_id=p_id,
+                prediction_type=prediction_type,
+                data_mode=data_mode,
+                eligible_only=eligible_only,
+                limit=limit,
+                window_start=window_start,
+                window_end=window_end,
+            ):
+                if ev.plant_id == p_id and ev.evaluation_id not in seen:
+                    seen.add(ev.evaluation_id)
+                    results.append(ev)
+        results.sort(key=lambda ev: ev.evaluation_id or "")
+        results.sort(key=lambda ev: ev.evaluated_at or "", reverse=True)
+        return results[:limit]
 
     # -------------------------------------------------------------------------
     # 5. AGGREGATE METRICS & GOVERNED LEARNING CONTEXT
@@ -884,14 +981,28 @@ class OutcomeEvaluationService:
         min_sample_threshold: Optional[int] = None,
     ) -> AggregateMetricsSummary:
         """Retrieves bounded aggregate performance metrics for authorized scope."""
-        if plant_id:
-            self._validate_plant_access(identity, plant_id)
+        effective_plant = plant_id
+        if effective_plant:
+            self._validate_plant_access(identity, effective_plant)
+        else:
+            has_wildcard, allowed_plants = self._extract_plant_scope(identity)
+            if not has_wildcard:
+                if not allowed_plants:
+                    raise OutcomeEvaluationScopeMismatchError(
+                        f"Plant scope denied: identity '{identity.user_id}' has no assigned plants."
+                    )
+                if len(allowed_plants) == 1:
+                    effective_plant = allowed_plants[0]
+                else:
+                    raise OutcomeEvaluationScopeMismatchError(
+                        "Explicit plant_id is required for aggregate metrics when caller is assigned to multiple plants without wildcard authorization."
+                    )
         threshold = min_sample_threshold or SAGE_OUTCOME_EVALUATION_MIN_SAMPLE_COUNT
         return self.repository.calculate_aggregate_metrics(
             tenant_id=identity.tenant_id,
             workspace_id=identity.workspace_id,
             prediction_type=prediction_type,
-            plant_id=plant_id,
+            plant_id=effective_plant,
             data_mode=data_mode,
             model_version=model_version,
             window_start=window_start,
@@ -910,13 +1021,27 @@ class OutcomeEvaluationService:
         window_end: Optional[str] = None,
     ) -> GovernedLearningContext:
         """Retrieves read-only historical evaluation evidence for future decision-support."""
-        if plant_id:
-            self._validate_plant_access(identity, plant_id)
+        effective_plant = plant_id
+        if effective_plant:
+            self._validate_plant_access(identity, effective_plant)
+        else:
+            has_wildcard, allowed_plants = self._extract_plant_scope(identity)
+            if not has_wildcard:
+                if not allowed_plants:
+                    raise OutcomeEvaluationScopeMismatchError(
+                        f"Plant scope denied: identity '{identity.user_id}' has no assigned plants."
+                    )
+                if len(allowed_plants) == 1:
+                    effective_plant = allowed_plants[0]
+                else:
+                    raise OutcomeEvaluationScopeMismatchError(
+                        "Explicit plant_id is required for learning context when caller is assigned to multiple plants without wildcard authorization."
+                    )
         context = self.repository.get_governed_learning_context(
             tenant_id=identity.tenant_id,
             workspace_id=identity.workspace_id,
             prediction_type=prediction_type,
-            plant_id=plant_id,
+            plant_id=effective_plant,
             data_mode=data_mode,
             model_version=model_version,
             window_start=window_start,
@@ -930,7 +1055,7 @@ class OutcomeEvaluationService:
                 "prediction_type": prediction_type.value,
                 "sample_count": context.sample_count,
                 "status": context.evaluation_status,
-                "plant_id": plant_id,
+                "plant_id": effective_plant,
             },
         )
         return context
@@ -1202,18 +1327,29 @@ class OutcomeEvaluationService:
             )
         self._validate_plant_access(identity, plant_id)
 
+    def _extract_plant_scope(self, identity: Identity) -> Tuple[bool, List[str]]:
+        """Returns (has_explicit_wildcard, sorted_distinct_plants); fails closed on empty/None."""
+        raw = getattr(identity, "assigned_plants", None)
+        if not isinstance(raw, (list, tuple, set)):
+            return False, []
+        cleaned = [p.strip() for p in raw if isinstance(p, str) and p.strip()]
+        if "*" in cleaned:
+            return True, []
+        return False, sorted(set(cleaned))
+
     def _validate_plant_access(self, identity: Identity, plant_id: str):
-        """Validates plant against caller's assigned plants."""
-        assigned = getattr(identity, "assigned_plants", None)
-        if assigned is None:
-            assigned = []
-        clean_assigned = [p.strip() for p in assigned if isinstance(p, str) and p.strip()]
-        if "*" in clean_assigned:
+        """Validates plant against caller's explicit assigned plants (fail-closed)."""
+        target_plant = plant_id.strip() if plant_id and isinstance(plant_id, str) else ""
+        if not target_plant or target_plant == "*":
+            raise OutcomeEvaluationScopeMismatchError(
+                f"Plant access denied: invalid or wildcard target plant '{plant_id}'."
+            )
+        has_wildcard, clean_assigned = self._extract_plant_scope(identity)
+        if has_wildcard:
             return
-        target_plant = plant_id.strip() if plant_id and isinstance(plant_id, str) else plant_id
         if not clean_assigned or target_plant not in clean_assigned:
             raise OutcomeEvaluationScopeMismatchError(
-                f"Plant access denied: plant '{plant_id}' is not in assigned plants {assigned}."
+                f"Plant access denied: plant '{plant_id}' is not in assigned plants {clean_assigned}."
             )
 
     def _log_audit_event(self, operation: str, identity: Identity, details: Dict[str, Any]):

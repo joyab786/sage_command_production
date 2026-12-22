@@ -366,9 +366,49 @@ class PolicyStore:
         )
 
     def save_policy(self, policy: Policy) -> Policy:
-        """Persists or updates a versioned policy definition."""
+        """Persists or updates a versioned policy definition.
+
+        Enforces tenant/global ownership immutability on (policy_id, policy_version):
+        - Rejects overwriting a global system policy (empty/missing scope.tenant_id)
+          with a tenant-scoped policy.
+        - Rejects overwriting an existing policy belonging to a different tenant.
+        """
         with self._lock:
             key = f"{policy.policy_id}:{policy.policy_version}"
+            incoming_tenant = ((policy.scope or {}).get("tenant_id") or "").strip()
+
+            existing = self._policies.get(key)
+            if existing is None:
+                conn_chk = self._get_connection()
+                try:
+                    row = conn_chk.execute(
+                        "SELECT scope_json FROM policies_v3 WHERE policy_id = ? AND policy_version = ?",
+                        (policy.policy_id, policy.policy_version),
+                    ).fetchone()
+                    if row:
+                        existing_scope = json.loads(row["scope_json"]) if row["scope_json"] else {}
+                        existing_tenant = (existing_scope.get("tenant_id") or "").strip()
+                        if not existing_tenant and incoming_tenant:
+                            raise PermissionError(
+                                f"Cannot overwrite global system policy '{policy.policy_id}:{policy.policy_version}' with tenant-scoped policy."
+                            )
+                        if existing_tenant and existing_tenant != incoming_tenant:
+                            raise PermissionError(
+                                f"Cannot overwrite policy '{policy.policy_id}:{policy.policy_version}' belonging to another tenant."
+                            )
+                finally:
+                    self._close_connection(conn_chk)
+            else:
+                existing_tenant = ((existing.scope or {}).get("tenant_id") or "").strip()
+                if not existing_tenant and incoming_tenant:
+                    raise PermissionError(
+                        f"Cannot overwrite global system policy '{policy.policy_id}:{policy.policy_version}' with tenant-scoped policy."
+                    )
+                if existing_tenant and existing_tenant != incoming_tenant:
+                    raise PermissionError(
+                        f"Cannot overwrite policy '{policy.policy_id}:{policy.policy_version}' belonging to another tenant."
+                    )
+
             policy.policy_hash = policy.compute_hash()
             self._policies[key] = policy
 
@@ -942,14 +982,14 @@ class PolicyService:
         if persist_decision:
             self.store.save_decision(decision)
 
-            # 5. Coordinate Action Lifecycle status update
-            if action_store.get(action.action_id):
+            # 5. Coordinate Action Lifecycle status update (strictly tenant-scoped)
+            if action_store.get_by_id(action.action_id, action.tenant_id):
                 if final_decision == PolicyEffect.REQUIRE_APPROVAL:
-                    action_store.update_status(action.action_id, ActionStatus.AWAITING_APPROVAL)
+                    action_store.update_status(action.action_id, action.tenant_id, ActionStatus.AWAITING_APPROVAL)
                 elif final_decision == PolicyEffect.ALLOW:
-                    action_store.update_status(action.action_id, ActionStatus.APPROVED)
+                    action_store.update_status(action.action_id, action.tenant_id, ActionStatus.APPROVED)
                 elif final_decision == PolicyEffect.DENY:
-                    action_store.update_status(action.action_id, ActionStatus.REJECTED)
+                    action_store.update_status(action.action_id, action.tenant_id, ActionStatus.REJECTED)
                 # HOLD leaves action in POLICY_REVIEW
 
             # 6. Structured Security Audit Event

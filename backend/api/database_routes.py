@@ -13,7 +13,7 @@ from fastapi import APIRouter, Request, Header, Depends, status
 from fastapi.responses import JSONResponse
 
 try:
-    from core.auth import Identity, require_role, get_current_identity
+    from core.auth import Identity, require_permission
     from governance.rate_limiter import rate_limiter, db_test_rate_limiter, db_connect_rate_limiter
     from governance.audit import log_security_event
     from gateway.db_gateway import db_gateway, GatewayAPIException, GatewayAuthorizationDeniedException, GatewayAuthorizationError
@@ -39,8 +39,8 @@ try:
         RevokeResponse,
     )
 except ModuleNotFoundError:
-    from backend.core.auth import Identity, require_role, get_current_identity
-    from backend.governance.rate_limiter import rate_limiter
+    from backend.core.auth import Identity, require_permission
+    from backend.governance.rate_limiter import rate_limiter, db_test_rate_limiter, db_connect_rate_limiter
     from backend.governance.audit import log_security_event
     from backend.gateway.db_gateway import db_gateway, GatewayAPIException, GatewayAuthorizationDeniedException, GatewayAuthorizationError
     from backend.data.schemas.database_contract import (
@@ -120,7 +120,7 @@ async def create_connection(
     request: CreateConnectionRequest,
     x_request_id: Optional[str] = Header(None, alias="X-Request-ID"),
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
-    identity: Identity = Depends(require_role("manager"))
+    identity: Identity = Depends(require_permission("database.connection.create"))
 ):
     req_id = extract_request_id(x_request_id)
     rate_key = f"{identity.tenant_id}:{identity.user_id}"
@@ -146,8 +146,8 @@ async def create_connection(
         )
     except GatewayAPIException as g_err:
         return error_json_response(g_err.status_code, g_err.code, g_err.message, req_id)
-    except Exception as e:
-        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, f"Internal server error: {str(e)}", req_id)
+    except Exception:
+        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, "Internal server error.", req_id)
 
 
 # =====================================================================
@@ -171,7 +171,7 @@ async def create_connection(
 async def test_connection(
     request: TestConnectionRequest,
     x_request_id: Optional[str] = Header(None, alias="X-Request-ID"),
-    identity: Identity = Depends(require_role("operator"))
+    identity: Identity = Depends(require_permission("database.read"))
 ):
     req_id = extract_request_id(x_request_id)
     rate_key = f"{identity.tenant_id}:{identity.user_id}"
@@ -193,8 +193,8 @@ async def test_connection(
         )
     except GatewayAPIException as g_err:
         return error_json_response(g_err.status_code, g_err.code, g_err.message, req_id)
-    except Exception as e:
-        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, f"Internal server error: {str(e)}", req_id)
+    except Exception:
+        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, "Internal server error.", req_id)
 
 
 # =====================================================================
@@ -220,7 +220,7 @@ async def list_connections(
     limit: int = 20,
     offset: int = 0,
     x_request_id: Optional[str] = Header(None, alias="X-Request-ID"),
-    identity: Identity = Depends(require_role("operator"))
+    identity: Identity = Depends(require_permission("database.read"))
 ):
     req_id = extract_request_id(x_request_id)
     if not identity.session_id:
@@ -231,10 +231,19 @@ async def list_connections(
         )
         return error_json_response(400, GatewayErrorCode.MISSING_SESSION, "Session context required to list database connections.", req_id)
 
+    # Reject caller attempting to query another workspace
+    if workspace_id and workspace_id.strip() and workspace_id.strip() != identity.workspace_id:
+        return error_json_response(
+            403,
+            GatewayErrorCode.AUTHORIZATION_DENIED,
+            "Cannot query database connections in another workspace.",
+            req_id
+        )
+
     try:
         items, total = db_gateway.list_canonical_connections(
             tenant_id=identity.tenant_id,
-            workspace_id=workspace_id or getattr(identity, "workspace_id", None) or "workspace_default",
+            workspace_id=identity.workspace_id,
             plant_id=plant_id,
             status=status,
             database_type=database_type,
@@ -251,8 +260,8 @@ async def list_connections(
         )
     except GatewayAPIException as g_err:
         return error_json_response(g_err.status_code, g_err.code, g_err.message, req_id)
-    except Exception as e:
-        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, f"Internal server error: {str(e)}", req_id)
+    except Exception:
+        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, "Internal server error.", req_id)
 
 
 # =====================================================================
@@ -273,7 +282,7 @@ async def list_connections(
 async def get_connection(
     connection_id: str,
     x_request_id: Optional[str] = Header(None, alias="X-Request-ID"),
-    identity: Identity = Depends(require_role("operator"))
+    identity: Identity = Depends(require_permission("database.read"))
 ):
     req_id = extract_request_id(x_request_id)
     try:
@@ -291,8 +300,8 @@ async def get_connection(
         )
     except GatewayAPIException as g_err:
         return error_json_response(g_err.status_code, g_err.code, g_err.message, req_id)
-    except Exception as e:
-        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, f"Internal server error: {str(e)}", req_id)
+    except Exception:
+        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, "Internal server error.", req_id)
 
 
 # =====================================================================
@@ -313,7 +322,7 @@ async def get_connection(
 async def health_check(
     connection_id: str,
     x_request_id: Optional[str] = Header(None, alias="X-Request-ID"),
-    identity: Identity = Depends(require_role("operator"))
+    identity: Identity = Depends(require_permission("database.read"))
 ):
     req_id = extract_request_id(x_request_id)
     try:
@@ -331,8 +340,8 @@ async def health_check(
         )
     except GatewayAPIException as g_err:
         return error_json_response(g_err.status_code, g_err.code, g_err.message, req_id)
-    except Exception as e:
-        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, f"Internal server error: {str(e)}", req_id)
+    except Exception:
+        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, "Internal server error.", req_id)
 
 
 # =====================================================================
@@ -355,7 +364,7 @@ async def discover_schema(
     table: Optional[str] = None,
     limit: int = 50,
     x_request_id: Optional[str] = Header(None, alias="X-Request-ID"),
-    identity: Identity = Depends(require_role("operator"))
+    identity: Identity = Depends(require_permission("database.read"))
 ):
     req_id = extract_request_id(x_request_id)
     try:
@@ -376,8 +385,8 @@ async def discover_schema(
         )
     except GatewayAPIException as g_err:
         return error_json_response(g_err.status_code, g_err.code, g_err.message, req_id)
-    except Exception as e:
-        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, f"Internal server error: {str(e)}", req_id)
+    except Exception:
+        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, "Internal server error.", req_id)
 
 
 # =====================================================================
@@ -399,7 +408,7 @@ async def sample_data(
     connection_id: str,
     request: SampleDataRequest,
     x_request_id: Optional[str] = Header(None, alias="X-Request-ID"),
-    identity: Identity = Depends(require_role("operator"))
+    identity: Identity = Depends(require_permission("database.read"))
 ):
     req_id = extract_request_id(x_request_id)
     try:
@@ -420,8 +429,8 @@ async def sample_data(
         )
     except GatewayAPIException as g_err:
         return error_json_response(g_err.status_code, g_err.code, g_err.message, req_id)
-    except Exception as e:
-        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, f"Internal server error: {str(e)}", req_id)
+    except Exception:
+        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, "Internal server error.", req_id)
 
 
 # =====================================================================
@@ -441,7 +450,7 @@ async def sample_data(
 async def disconnect_connection(
     connection_id: str,
     x_request_id: Optional[str] = Header(None, alias="X-Request-ID"),
-    identity: Identity = Depends(require_role("manager"))
+    identity: Identity = Depends(require_permission("database.connection.admin"))
 ):
     req_id = extract_request_id(x_request_id)
     try:
@@ -459,8 +468,8 @@ async def disconnect_connection(
         )
     except GatewayAPIException as g_err:
         return error_json_response(g_err.status_code, g_err.code, g_err.message, req_id)
-    except Exception as e:
-        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, f"Internal server error: {str(e)}", req_id)
+    except Exception:
+        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, "Internal server error.", req_id)
 
 
 # =====================================================================
@@ -480,7 +489,7 @@ async def disconnect_connection(
 async def revoke_connection(
     connection_id: str,
     x_request_id: Optional[str] = Header(None, alias="X-Request-ID"),
-    identity: Identity = Depends(require_role("manager"))
+    identity: Identity = Depends(require_permission("database.connection.admin"))
 ):
     req_id = extract_request_id(x_request_id)
     try:
@@ -498,8 +507,8 @@ async def revoke_connection(
         )
     except GatewayAPIException as g_err:
         return error_json_response(g_err.status_code, g_err.code, g_err.message, req_id)
-    except Exception as e:
-        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, f"Internal server error: {str(e)}", req_id)
+    except Exception:
+        return error_json_response(500, GatewayErrorCode.INTERNAL_ERROR, "Internal server error.", req_id)
 
 
 # =====================================================================
@@ -518,7 +527,7 @@ async def revoke_connection(
 async def rotate_credentials(
     connection_id: str,
     x_request_id: Optional[str] = Header(None, alias="X-Request-ID"),
-    identity: Identity = Depends(require_role("manager"))
+    identity: Identity = Depends(require_permission("database.connection.admin"))
 ):
     req_id = extract_request_id(x_request_id)
     return error_json_response(

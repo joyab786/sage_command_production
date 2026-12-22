@@ -102,8 +102,18 @@ class DigitalTwinService:
     # HELPERS
     # =========================================================================
 
-    def _build_identity(self, tenant_id: str) -> Identity:
-        return Identity(user_id="system", tenant_id=tenant_id, roles=["SYSTEM"])
+    def _build_identity(self, tenant_id: str, workspace_id: str = "workspace_default") -> Identity:
+        return Identity(
+            user_id="system:digital_twin",
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            roles=["VIEWER"],
+            permissions=[],
+            assigned_plants=[],
+            status="ACTIVE",
+            authentication_method="internal_service",
+            is_server_authoritative=True,
+        )
 
     # =========================================================================
     # ENTITY VALIDATION

@@ -14,7 +14,7 @@ from fastapi import APIRouter, Header, Depends, Query, status
 from fastapi.responses import JSONResponse
 
 try:
-    from core.auth import Identity, get_current_identity
+    from core.auth import Identity, get_current_identity, require_permission
     from governance.rate_limiter import rate_limiter
     from governance.audit import log_security_event
     from data.schemas.action_contract import (
@@ -50,7 +50,7 @@ try:
     )
     from services.execution_gateway import execution_gateway, ExecutionGatewayException
 except ModuleNotFoundError:
-    from backend.core.auth import Identity, get_current_identity
+    from backend.core.auth import Identity, get_current_identity, require_permission
     from backend.governance.rate_limiter import rate_limiter
     from backend.governance.audit import log_security_event
     from backend.data.schemas.action_contract import (
@@ -154,11 +154,11 @@ async def create_action(
                 action=cached_action
             )
 
-    # 2b. RBAC + ABAC Capability Authorization
+    # 2b. RBAC + ABAC Capability Authorization (no default workspace fallback)
     target_plant = getattr(request.target, "plant_id", None)
     authz_scope = AuthorizationScope(
         tenant_id=identity.tenant_id,
-        workspace_id=getattr(identity, "workspace_id", "workspace_default") or "workspace_default",
+        workspace_id=identity.workspace_id,
         session_id=identity.session_id,
         plant_id=target_plant
     )
@@ -208,7 +208,7 @@ async def create_action(
 
     action = Action(
         tenant_id=identity.tenant_id,
-        workspace_id=getattr(identity, "workspace_id", "workspace_default") or "workspace_default",
+        workspace_id=identity.workspace_id,
         session_id=identity.session_id or "session_default",
         action_type=request.action_type,
         version=request.version,
@@ -352,12 +352,12 @@ async def list_actions(
     limit: int = Query(20, ge=1, le=100, description="Page limit"),
     offset: int = Query(0, ge=0, description="Page offset"),
     x_request_id: Optional[str] = Header(None, alias="X-Request-ID"),
-    identity: Identity = Depends(get_current_identity)
+    identity: Identity = Depends(require_permission("action.read"))
 ):
     req_id = extract_request_id(x_request_id)
     actions, total = action_store.list_actions(
         tenant_id=identity.tenant_id,
-        workspace_id=getattr(identity, "workspace_id", "workspace_default"),
+        workspace_id=identity.workspace_id,
         action_type=action_type,
         status=status_filter,
         risk_level=risk_level,
@@ -390,10 +390,10 @@ async def list_actions(
 async def get_action(
     action_id: str,
     x_request_id: Optional[str] = Header(None, alias="X-Request-ID"),
-    identity: Identity = Depends(get_current_identity)
+    identity: Identity = Depends(require_permission("action.read"))
 ):
     req_id = extract_request_id(x_request_id)
-    action = action_store.get_by_id(action_id, identity.tenant_id)
+    action = action_store.get_by_scope(action_id, identity.tenant_id, identity.workspace_id)
 
     if not action:
         return action_error_response(
@@ -425,10 +425,10 @@ async def get_action(
 async def validate_action_endpoint(
     action_id: str,
     x_request_id: Optional[str] = Header(None, alias="X-Request-ID"),
-    identity: Identity = Depends(get_current_identity)
+    identity: Identity = Depends(require_permission("action.read"))
 ):
     req_id = extract_request_id(x_request_id)
-    action = action_store.get_by_id(action_id, identity.tenant_id)
+    action = action_store.get_by_scope(action_id, identity.tenant_id, identity.workspace_id)
 
     if not action:
         return action_error_response(
@@ -474,10 +474,10 @@ async def simulate_action_endpoint(
             request_id=req_id
         )
 
-    # RBAC Authorization Check
+    # RBAC Authorization Check (no default workspace fallback)
     authz_scope = AuthorizationScope(
         tenant_id=identity.tenant_id,
-        workspace_id=getattr(identity, "workspace_id", "workspace_default") or "workspace_default",
+        workspace_id=identity.workspace_id,
         session_id=identity.session_id,
         plant_id=getattr(action.target, "plant_id", None)
     )
@@ -553,10 +553,10 @@ async def cancel_action_endpoint(
             request_id=req_id
         )
 
-    # RBAC Authorization Check
+    # RBAC Authorization Check (no default workspace fallback)
     authz_scope = AuthorizationScope(
         tenant_id=identity.tenant_id,
-        workspace_id=getattr(identity, "workspace_id", "workspace_default") or "workspace_default",
+        workspace_id=identity.workspace_id,
         session_id=identity.session_id,
         plant_id=getattr(action.target, "plant_id", None)
     )

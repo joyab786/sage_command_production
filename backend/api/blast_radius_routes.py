@@ -7,7 +7,7 @@ try:
     from core.auth import get_current_identity, Identity
     from core.config import SAGE_BLAST_RADIUS_MAX_DEPTH, SAGE_BLAST_RADIUS_MAX_NODES
     from data.schemas.blast_radius_contract import BlastRadiusAnalysis
-    from data.schemas.authorization_contract import AuthorizationContext, AuthorizationScope
+    from data.schemas.authorization_contract import AuthorizationContext, AuthorizationScope, AuthzDecisionEffect
     from services.authorization_service import authorization_service
     from services.blast_radius_service import blast_radius_service
     from services.blast_radius_repository import blast_radius_repository
@@ -15,7 +15,7 @@ except ModuleNotFoundError:
     from backend.core.auth import get_current_identity, Identity
     from backend.core.config import SAGE_BLAST_RADIUS_MAX_DEPTH, SAGE_BLAST_RADIUS_MAX_NODES
     from backend.data.schemas.blast_radius_contract import BlastRadiusAnalysis
-    from backend.data.schemas.authorization_contract import AuthorizationContext, AuthorizationScope
+    from backend.data.schemas.authorization_contract import AuthorizationContext, AuthorizationScope, AuthzDecisionEffect
     from backend.services.authorization_service import authorization_service
     from backend.services.blast_radius_service import blast_radius_service
     from backend.services.blast_radius_repository import blast_radius_repository
@@ -42,12 +42,12 @@ def analyze_blast_radius(
     # Authorization
     scope = AuthorizationScope(tenant_id=identity.tenant_id, workspace_id=identity.workspace_id)
     ctx = AuthorizationContext(
-        identity=identity,
+        identity=identity.to_user_identity(),
         required_permission="blast_radius.analyze",
         scope=scope
     )
     decision = authorization_service.evaluate(ctx)
-    if not decision.is_allowed():
+    if decision.effect != AuthzDecisionEffect.ALLOW:
         raise HTTPException(status_code=403, detail=decision.reason)
         
     analysis = blast_radius_service.analyze_impact(
@@ -72,12 +72,12 @@ def get_analysis(
     # Authorization
     scope = AuthorizationScope(tenant_id=identity.tenant_id, workspace_id=identity.workspace_id)
     ctx = AuthorizationContext(
-        identity=identity,
+        identity=identity.to_user_identity(),
         required_permission="blast_radius.read",
         scope=scope
     )
     decision = authorization_service.evaluate(ctx)
-    if not decision.is_allowed():
+    if decision.effect != AuthzDecisionEffect.ALLOW:
         raise HTTPException(status_code=403, detail=decision.reason)
         
     analysis = blast_radius_repository.get_analysis(analysis_id, identity.tenant_id)

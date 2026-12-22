@@ -1,6 +1,6 @@
 # backend/governance/rate_limiter.py
 import time
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 from abc import ABC, abstractmethod
 
 try:

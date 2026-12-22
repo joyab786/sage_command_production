@@ -23,7 +23,7 @@ from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 try:
-    from core.auth import Identity, require_permission
+    from core.auth import Identity, require_permission, get_authorized_plants, is_plant_authorized
     from data.schemas.optimization_contract import (
         OptimizationResult,
         OptimizationAnalyzeRequest,
@@ -35,7 +35,7 @@ try:
     from repositories.optimization_repository import optimization_repository
     from services.optimization_service import optimization_service
 except ModuleNotFoundError:
-    from backend.core.auth import Identity, require_permission
+    from backend.core.auth import Identity, require_permission, get_authorized_plants, is_plant_authorized
     from backend.data.schemas.optimization_contract import (
         OptimizationResult,
         OptimizationAnalyzeRequest,
@@ -77,13 +77,19 @@ async def analyze_optimization(
             detail="Tenant boundary violation: cannot run optimization across tenant partition.",
         )
 
-    # Enforce plant isolation
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if request.plant_id and request.plant_id not in user.assigned_plants:
+    # Enforce plant isolation (fail-closed)
+    has_wc, allowed_plants = get_authorized_plants(user)
+    if request.plant_id:
+        if not is_plant_authorized(user, request.plant_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Plant boundary violation: user not authorized for plant '{request.plant_id}'.",
             )
+    elif not has_wc and not allowed_plants:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Plant boundary violation: caller has no assigned plants.",
+        )
 
     try:
         result = optimization_service.analyze(request)
@@ -112,12 +118,11 @@ async def get_optimization(
             detail=f"Optimization result '{optimization_id}' not found for tenant '{user.tenant_id}'.",
         )
 
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if result.plant_id and result.plant_id not in user.assigned_plants:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: access to plant '{result.plant_id}' denied.",
-            )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: access to plant '{result.plant_id}' denied.",
+        )
 
     return result
 
@@ -134,25 +139,31 @@ async def list_optimizations(
     user: Identity = Depends(require_permission("optimization.read")),
 ):
     """Returns bounded, paginated list of optimization summaries isolated by tenant."""
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if plant_id and plant_id not in user.assigned_plants:
+    has_wc, allowed_plants = get_authorized_plants(user)
+    if plant_id:
+        if not is_plant_authorized(user, plant_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Plant boundary violation: access to plant '{plant_id}' denied.",
             )
-        if not plant_id:
-            items = []
-            for p in user.assigned_plants:
-                items.extend(
-                    optimization_repository.list_results(
-                        tenant_id=user.tenant_id,
-                        workspace_id=workspace_id,
-                        plant_id=p,
-                        limit=limit,
-                    )
+    elif not has_wc:
+        if not allowed_plants:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Plant boundary violation: caller has no assigned plants.",
+            )
+        items = []
+        for p in allowed_plants:
+            items.extend(
+                optimization_repository.list_results(
+                    tenant_id=user.tenant_id,
+                    workspace_id=workspace_id,
+                    plant_id=p,
+                    limit=limit,
                 )
-            items = items[:limit]
-            return OptimizationListResponse(items=items, total_count=len(items))
+            )
+        items = items[:limit]
+        return OptimizationListResponse(items=items, total_count=len(items))
 
     items = optimization_repository.list_results(
         tenant_id=user.tenant_id,
@@ -185,6 +196,11 @@ async def get_optimization_candidates(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Optimization '{optimization_id}' not found.",
         )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: access to plant '{result.plant_id}' denied.",
+        )
 
     candidates = optimization_repository.get_candidates(optimization_id, user.tenant_id)
     return OptimizationCandidatesResponse(
@@ -208,6 +224,11 @@ async def get_optimization_sensitivity(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Optimization '{optimization_id}' not found.",
+        )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: access to plant '{result.plant_id}' denied.",
         )
 
     sensitivities = optimization_repository.get_sensitivity(optimization_id, user.tenant_id)
@@ -233,6 +254,11 @@ async def get_optimization_evidence(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Optimization '{optimization_id}' not found.",
+        )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: access to plant '{result.plant_id}' denied.",
         )
 
     evidence_list = optimization_repository.get_evidence(optimization_id, user.tenant_id)
