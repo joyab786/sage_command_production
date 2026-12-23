@@ -1,4 +1,4 @@
-name: Auth Revocation P1 (SQLite + PostgreSQL 16)
+name: Auth Revocation & Full Backend Suite (SQLite + PostgreSQL 16)
 
 on:
   workflow_dispatch:
@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  auth-revocation-p1:
-    name: Auth Revocation P1 (${{ matrix.python-version }})
+  auth-revocation-full:
+    name: Auth Revocation + Full Suite (${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -79,33 +79,70 @@ jobs:
           rc=$?
           echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
 
-      - name: Run Batch 1 security closure regression suite
-        id: batch1_check
+      - name: Run P2-P6 Auth Revocation E2E tests (SQLite + PostgreSQL 16)
+        id: e2e_auth
+        env:
+          PYTHONPATH: "${{ github.workspace }}"
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=long \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-auth-e2e.xml \
+            backend/test_auth_revocation_e2e.py \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/auth-e2e.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Run Batch 1 required 6 suites
+        id: required_6
         env:
           PYTHONPATH: "${{ github.workspace }}"
         run: |
           set +e
           set -o pipefail
           pytest -v --tb=short \
-            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-batch1-regressions.xml \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-required-6.xml \
             backend/test_v3_batch1_identity_authz.py \
-            2>&1 | tee artifacts/py-${{ matrix.python-version }}/batch1-regressions.log
+            backend/test_v3_session_fail_closed.py \
+            backend/test_v3_production_mode_matrix.py \
+            backend/test_v3_authorization.py \
+            backend/test_v3_policy_engine.py \
+            backend/test_v3_digital_twin.py \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/required-6.log
           rc=$?
           echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
 
-      - name: Upload P1 artifacts
+      - name: Run full backend suite (50 test files)
+        id: full_suite
+        env:
+          PYTHONPATH: "${{ github.workspace }}"
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=short \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-full-backend.xml \
+            backend/ \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/full-backend.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verification artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: auth-revocation-p1-py-${{ matrix.python-version }}
+          name: auth-revocation-py-${{ matrix.python-version }}
           path: artifacts/py-${{ matrix.python-version }}/
           retention-days: 30
 
       - name: Enforce pass status
         run: |
-          echo "P1 repo exit:  ${{ steps.p1_repo.outputs.exit_code }}"
-          echo "Batch 1 exit:  ${{ steps.batch1_check.outputs.exit_code }}"
+          echo "P1 repo exit:     ${{ steps.p1_repo.outputs.exit_code }}"
+          echo "E2E auth exit:    ${{ steps.e2e_auth.outputs.exit_code }}"
+          echo "Required 6 exit:  ${{ steps.required_6.outputs.exit_code }}"
+          echo "Full suite exit:  ${{ steps.full_suite.outputs.exit_code }}"
           if [ "${{ steps.p1_repo.outputs.exit_code }}" != "0" ] || \
-             [ "${{ steps.batch1_check.outputs.exit_code }}" != "0" ]; then
+             [ "${{ steps.e2e_auth.outputs.exit_code }}" != "0" ] || \
+             [ "${{ steps.required_6.outputs.exit_code }}" != "0" ] || \
+             [ "${{ steps.full_suite.outputs.exit_code }}" != "0" ]; then
             exit 1
           fi

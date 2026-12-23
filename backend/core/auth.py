@@ -7,6 +7,7 @@ Maintains full backward compatibility with development tokens and role checks.
 
 import uuid
 import time
+from datetime import datetime, timezone
 import jwt
 from abc import ABC, abstractmethod
 from typing import List, Optional, Dict, Any, Tuple
@@ -26,7 +27,13 @@ try:
         SAGE_AUTH_ISSUER,
         SAGE_AUTH_AUDIENCE,
         SAGE_JWT_ALGORITHMS,
-        SAGE_AUTH_SESSION_CLAIM
+        SAGE_AUTH_SESSION_CLAIM,
+        SAGE_AUTH_REVOCATION_DB_URL,
+        SAGE_AUTH_CLUSTER_MODE,
+        SAGE_AUTH_CACHE_TTL_SECONDS,
+        SAGE_JWT_MAX_TTL_SECONDS,
+        SAGE_JWT_LEEWAY_SECONDS,
+        SAGE_AUTH_CLOCK_SKEW_GRACE_SECONDS,
     )
     from governance.audit import log_security_event
     from data.schemas.authorization_contract import (
@@ -37,7 +44,21 @@ try:
         AuthzDecisionEffect,
         AuthzReasonCode
     )
+    from data.schemas.auth_session_contract import (
+        AuthAccessReason,
+        AuthStoreUnavailableError,
+        validate_jti,
+    )
+    from migrations.auth_revocation.runner import LATEST_AUTH_SCHEMA_VERSION
     from services.authorization_service import authorization_service
+    from services.auth_session_service import (
+        ACCESS_COOKIE_NAME,
+        CSRF_COOKIE_NAME,
+        CSRF_HEADER_NAME,
+        SENSITIVE_PERMISSIONS,
+        auth_session_service,
+        verify_csrf_double_submit,
+    )
 except ModuleNotFoundError:
     from backend.core.config import (
         SAGE_ENV,
@@ -50,7 +71,13 @@ except ModuleNotFoundError:
         SAGE_AUTH_ISSUER,
         SAGE_AUTH_AUDIENCE,
         SAGE_JWT_ALGORITHMS,
-        SAGE_AUTH_SESSION_CLAIM
+        SAGE_AUTH_SESSION_CLAIM,
+        SAGE_AUTH_REVOCATION_DB_URL,
+        SAGE_AUTH_CLUSTER_MODE,
+        SAGE_AUTH_CACHE_TTL_SECONDS,
+        SAGE_JWT_MAX_TTL_SECONDS,
+        SAGE_JWT_LEEWAY_SECONDS,
+        SAGE_AUTH_CLOCK_SKEW_GRACE_SECONDS,
     )
     from backend.governance.audit import log_security_event
     from backend.data.schemas.authorization_contract import (
@@ -61,7 +88,21 @@ except ModuleNotFoundError:
         AuthzDecisionEffect,
         AuthzReasonCode
     )
+    from backend.data.schemas.auth_session_contract import (
+        AuthAccessReason,
+        AuthStoreUnavailableError,
+        validate_jti,
+    )
+    from backend.migrations.auth_revocation.runner import LATEST_AUTH_SCHEMA_VERSION
     from backend.services.authorization_service import authorization_service
+    from backend.services.auth_session_service import (
+        ACCESS_COOKIE_NAME,
+        CSRF_COOKIE_NAME,
+        CSRF_HEADER_NAME,
+        SENSITIVE_PERMISSIONS,
+        auth_session_service,
+        verify_csrf_double_submit,
+    )
 
 security_scheme = HTTPBearer(auto_error=False)
 
@@ -90,6 +131,9 @@ class Identity(BaseModel):
     roles: List[str] = Field(default_factory=list)
     permissions: List[str] = Field(default_factory=list)
     session_id: Optional[str] = Field(default=None)
+    jti: Optional[str] = Field(default=None)
+    token_iat: Optional[int] = Field(default=None)
+    token_exp: Optional[int] = Field(default=None)
     authentication_method: str = Field(default="unauthenticated")
     status: str = Field(default="PENDING")
     assigned_plants: Optional[List[str]] = Field(default_factory=list)
@@ -327,9 +371,10 @@ class JWTAuthenticationProvider(AuthenticationProvider):
                 "verify_signature": True,
                 "verify_exp": True,
                 "verify_nbf": True,
+                "verify_iat": True,
                 "verify_iss": True,
                 "verify_aud": True,
-                "require": ["exp", "iss", "aud", "sub"]
+                "require": ["exp", "nbf", "iat", "iss", "aud", "sub", "jti"]
             }
         else:
             decode_options = {
@@ -339,6 +384,7 @@ class JWTAuthenticationProvider(AuthenticationProvider):
                 "require": ["exp", "sub"]
             }
 
+        leeway_seconds = max(0, min(int(SAGE_JWT_LEEWAY_SECONDS), 30))
         try:
             payload = jwt.decode(
                 token,
@@ -346,6 +392,7 @@ class JWTAuthenticationProvider(AuthenticationProvider):
                 algorithms=self.algorithms,
                 issuer=self.issuer if self.issuer else None,
                 audience=self.audience if self.audience else None,
+                leeway=leeway_seconds,
                 options=decode_options
             )
         except jwt.ExpiredSignatureError:
@@ -398,6 +445,31 @@ class JWTAuthenticationProvider(AuthenticationProvider):
         else:
             workspace_id = ""
 
+        # Extract & validate jti, iat, exp (mandatory in production)
+        raw_jti = payload.get("jti")
+        if raw_jti is not None:
+            try:
+                jti_val = validate_jti(raw_jti)
+            except ValueError:
+                log_security_event("LOGIN_FAILURE", {"reason": "Malformed jti claim in JWT"}, severity="WARNING")
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed 'jti' claim in JWT token.")
+        elif IS_PRODUCTION:
+            log_security_event("LOGIN_FAILURE", {"reason": "Missing required jti claim in production JWT"}, severity="WARNING")
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing required 'jti' claim in JWT.")
+        else:
+            jti_val = None
+
+        raw_iat = payload.get("iat")
+        raw_exp = payload.get("exp")
+        token_iat = int(raw_iat) if isinstance(raw_iat, (int, float)) and not isinstance(raw_iat, bool) else None
+        token_exp = int(raw_exp) if isinstance(raw_exp, (int, float)) and not isinstance(raw_exp, bool) else None
+        if IS_PRODUCTION:
+            if token_iat is None or token_exp is None:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing valid 'iat' or 'exp' claim in JWT.")
+            if (token_exp - token_iat) > int(SAGE_JWT_MAX_TTL_SECONDS):
+                log_security_event("LOGIN_FAILURE", {"reason": "JWT lifetime exceeds SAGE_JWT_MAX_TTL_SECONDS"}, severity="WARNING")
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="JWT lifetime exceeds maximum allowed TTL.")
+
         # Security Hardening: Session derived strictly from configured claim name,
         # with fallback to OIDC 'sid' claim when default claim ('session_id') is used.
         session_id_val = payload.get(self.session_claim)
@@ -408,6 +480,9 @@ class JWTAuthenticationProvider(AuthenticationProvider):
                 log_security_event("LOGIN_FAILURE", {"reason": "Malformed session claim in JWT"}, severity="WARNING")
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed session claim in JWT token.")
             session_id = session_id_val.strip()
+        elif IS_PRODUCTION:
+            log_security_event("LOGIN_FAILURE", {"reason": "Missing required session claim in production JWT"}, severity="WARNING")
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="MISSING_SESSION: Session claim required in production JWT.")
         else:
             session_id = None
 
@@ -477,6 +552,9 @@ class JWTAuthenticationProvider(AuthenticationProvider):
             tenant_id=tenant_id,
             workspace_id=workspace_id,
             session_id=session_id,
+            jti=jti_val,
+            token_iat=token_iat,
+            token_exp=token_exp,
             roles=roles,
             permissions=[],
             clearance_level=clearance_level,
@@ -488,11 +566,15 @@ class JWTAuthenticationProvider(AuthenticationProvider):
 
     def authenticate_request(self, request: Request) -> Identity:
         auth_header = request.headers.get("Authorization")
-        if not auth_header or not auth_header.startswith("Bearer "):
-            log_security_event("LOGIN_FAILURE", {"reason": "Missing Authorization header"}, severity="WARNING")
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication credentials required.")
-        token = auth_header.split(" ")[1]
-        return self.authenticate_token(token)
+        if auth_header and auth_header.startswith("Bearer "):
+            token = auth_header.split(" ", 1)[1].strip()
+            return self.authenticate_token(token)
+        cookies = getattr(request, "cookies", {}) or {}
+        cookie_token = cookies.get(ACCESS_COOKIE_NAME)
+        if cookie_token:
+            return self.authenticate_token(cookie_token)
+        log_security_event("LOGIN_FAILURE", {"reason": "Missing Authorization header or session cookie"}, severity="WARNING")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication credentials required.")
 
 
 # Factory to get active authentication provider
@@ -502,12 +584,72 @@ def get_auth_provider() -> AuthenticationProvider:
     return DevAuthenticationProvider()
 
 
+def _enforce_persistent_revocation(identity: Identity, bypass_cache: bool = False) -> Identity:
+    """Enforces persistent server-side JWT/session revocation and authoritative membership state."""
+    if not identity.jti or not identity.session_id or identity.token_iat is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "MISSING_REQUIRED_SESSION_CLAIMS", "message": "jti, session_id, and iat claims are required."},
+        )
+    try:
+        res = auth_session_service.verify_active_access(
+            jti=identity.jti,
+            session_id=identity.session_id,
+            user_id=identity.user_id,
+            tenant_id=identity.tenant_id,
+            workspace_id=identity.workspace_id,
+            token_iat=datetime.fromtimestamp(identity.token_iat, tz=timezone.utc),
+            bypass_cache=bypass_cache,
+        )
+    except AuthStoreUnavailableError:
+        log_security_event(
+            "AUTH_REVOCATION_STORE_UNAVAILABLE",
+            {"user_id": identity.user_id, "tenant_id": identity.tenant_id, "session_id": identity.session_id},
+            severity="CRITICAL",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            headers={"Retry-After": "5"},
+            detail={"code": "AUTH_REVOCATION_STORE_UNAVAILABLE", "message": "Authentication verification service temporarily unavailable."},
+        )
+
+    if not res.allowed:
+        code_val = res.reason.value
+        log_security_event(
+            "AUTHENTICATION_FAILED",
+            {"user_id": identity.user_id, "tenant_id": identity.tenant_id, "session_id": identity.session_id, "reason": code_val},
+            severity="WARNING",
+        )
+        if res.reason in (
+            AuthAccessReason.USER_NOT_ACTIVE,
+            AuthAccessReason.USER_NOT_FOUND,
+            AuthAccessReason.MEMBERSHIP_NOT_FOUND,
+            AuthAccessReason.MEMBERSHIP_NOT_ACTIVE,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"code": code_val, "message": f"Access denied: {code_val}."},
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": code_val, "message": f"Authentication rejected: {code_val}."},
+        )
+
+    # Server-authoritative override: never allow JWT claims to elevate status/roles/plants/clearance
+    identity.status = "ACTIVE"
+    identity.roles = list(res.roles)
+    identity.assigned_plants = list(res.assigned_plants)
+    identity.clearance_level = int(res.clearance_level)
+    return identity
+
+
 def get_current_identity(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Security(security_scheme)
 ) -> Identity:
-    """FastAPI Dependency: Authenticates request and returns user Identity."""
+    """FastAPI Dependency: Authenticates request and returns server-authoritative Identity."""
     provider = get_auth_provider()
+    used_cookie = False
 
     if credentials and isinstance(credentials, HTTPAuthorizationCredentials):
         identity = provider.authenticate_token(credentials.credentials)
@@ -523,18 +665,28 @@ def get_current_identity(
             is_server_authoritative=False
         )
     else:
+        auth_header = request.headers.get("Authorization")
+        cookies = getattr(request, "cookies", {}) or {}
+        if (not auth_header or not auth_header.startswith("Bearer ")) and cookies.get(ACCESS_COOKIE_NAME):
+            used_cookie = True
         identity = provider.authenticate_request(request)
 
+    # Browser cookie-authenticated unsafe requests require CSRF double-submit header
+    if used_cookie:
+        method = str(getattr(request, "method", "GET")).upper()
+        if method in ("POST", "PUT", "PATCH", "DELETE"):
+            cookies = getattr(request, "cookies", {}) or {}
+            if not verify_csrf_double_submit(cookies.get(CSRF_COOKIE_NAME), request.headers.get(CSRF_HEADER_NAME)):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={"code": "CSRF_VALIDATION_FAILED", "message": "Missing or invalid CSRF token."},
+                )
 
     # CRITICAL SECURITY INVARIANT:
     # Client headers (X-Clearance-Level, X-Assigned-Plants) must NEVER escalate privileges.
-    # Logic overriding clearance_level and assigned_plants from headers is permanently REMOVED.
-
-    # If identity is established by verified JWT claims or an authoritative token profile,
-    # or if the server is running in production mode, NO client header is authoritative.
-    # HARDENING RULE: A client X-Session-ID header must NOT supply a session for a JWT identity.
-    # For JWT, session_id is strictly derived from the verified token claim (None if omitted).
     if IS_PRODUCTION or identity.is_server_authoritative:
+        if IS_PRODUCTION and identity.authentication_method == "jwt":
+            identity = _enforce_persistent_revocation(identity, bypass_cache=False)
         return identity
 
     # In development/test mode ONLY, allow session and tenant continuity for unbound generic dev tokens
@@ -604,6 +756,10 @@ def require_permission(required_permission: str):
         request: Request,
         identity: Identity = Depends(get_current_identity)
     ) -> Identity:
+        # Sensitive / mutating permissions always bypass L1 cache against the primary DB
+        if IS_PRODUCTION and identity.authentication_method == "jwt" and required_permission.strip().lower() in SENSITIVE_PERMISSIONS:
+            identity = _enforce_persistent_revocation(identity, bypass_cache=True)
+
         # Target plant if specified in request headers (cannot be wildcard '*')
         raw_plant_id = request.headers.get("X-Plant-ID") or request.headers.get("x-plant-id")
         plant_id = raw_plant_id.strip() if isinstance(raw_plant_id, str) and raw_plant_id.strip() else None
@@ -703,6 +859,9 @@ def verify_production_boot_guards() -> None:
     6. SAGE_DEBUG is False
     7. SAGE_ALLOWED_ORIGINS contains no wildcard "*"
     8. Active provider is JWTAuthenticationProvider and rejects all DEV_MOCK_TOKENS
+    9. SAGE_AUTH_REVOCATION_DB_URL is non-empty (and PostgreSQL in cluster mode)
+    10. Cache TTL, JWT leeway, clock-skew grace, and max JWT TTL bounds hold
+    11. Persistent auth revocation store is reachable and schema matches LATEST_AUTH_SCHEMA_VERSION
     In non-production (development/test), issues a clear startup warning.
     """
     if not IS_PRODUCTION:
@@ -758,4 +917,29 @@ def verify_production_boot_guards() -> None:
             raise RuntimeError(f"Production boot guard failed: DEV_MOCK_TOKEN '{mock_tok}' is reachable in production.")
         except HTTPException:
             pass  # Expected rejection
+
+    # 9. Persistent revocation store configuration (PostgreSQL mandatory in cluster mode)
+    if not SAGE_AUTH_REVOCATION_DB_URL or not SAGE_AUTH_REVOCATION_DB_URL.strip():
+        raise RuntimeError("Production boot guard failed: SAGE_AUTH_REVOCATION_DB_URL must be configured non-empty in production.")
+    if SAGE_AUTH_CLUSTER_MODE and not SAGE_AUTH_REVOCATION_DB_URL.startswith(("postgresql", "postgres://")):
+        raise RuntimeError("Production boot guard failed: PostgreSQL is required for SAGE_AUTH_REVOCATION_DB_URL when SAGE_AUTH_CLUSTER_MODE is enabled.")
+
+    # 10. Bounded cache, leeway, grace period, and max JWT TTL invariants
+    if SAGE_AUTH_CACHE_TTL_SECONDS < 0 or SAGE_AUTH_CACHE_TTL_SECONDS > 5:
+        raise RuntimeError("Production boot guard failed: SAGE_AUTH_CACHE_TTL_SECONDS must be between 0 and 5.")
+    if SAGE_JWT_LEEWAY_SECONDS < 0 or SAGE_JWT_LEEWAY_SECONDS > 30:
+        raise RuntimeError("Production boot guard failed: SAGE_JWT_LEEWAY_SECONDS must be between 0 and 30.")
+    if SAGE_AUTH_CLOCK_SKEW_GRACE_SECONDS < max(60, 2 * SAGE_JWT_LEEWAY_SECONDS):
+        raise RuntimeError("Production boot guard failed: SAGE_AUTH_CLOCK_SKEW_GRACE_SECONDS must be >= max(60, 2 * SAGE_JWT_LEEWAY_SECONDS).")
+    if SAGE_JWT_MAX_TTL_SECONDS < 60 or SAGE_JWT_MAX_TTL_SECONDS > 3600:
+        raise RuntimeError("Production boot guard failed: SAGE_JWT_MAX_TTL_SECONDS must be between 60 and 3600.")
+
+    # 11. Persistent revocation store reachability and schema version match
+    if not auth_session_service.ping():
+        raise RuntimeError("Production boot guard failed: Persistent auth revocation store is unreachable.")
+    applied_ver = auth_session_service.get_schema_version()
+    if applied_ver != LATEST_AUTH_SCHEMA_VERSION:
+        raise RuntimeError(
+            f"Production boot guard failed: Auth revocation schema version '{applied_ver}' != expected '{LATEST_AUTH_SCHEMA_VERSION}'."
+        )
 

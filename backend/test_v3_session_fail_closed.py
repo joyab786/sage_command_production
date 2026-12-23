@@ -11,6 +11,7 @@ Exhaustively tests fail-closed session handling across:
 
 import io
 import time
+import uuid
 import unittest
 import jwt
 from unittest.mock import patch
@@ -24,6 +25,7 @@ try:
     import core.auth as auth_mod
     from data.schemas.action_contract import Action, ActionStatus, RiskLevel
     from services.action_store import action_store
+    from auth_test_support import create_temp_auth_service, seed_active_session_from_claims
 except (ImportError, ModuleNotFoundError):
     from backend.server import app
     from backend.core.config import IS_PRODUCTION, SAGE_SECRET_KEY, SAGE_AUTH_ISSUER, SAGE_AUTH_AUDIENCE
@@ -31,6 +33,7 @@ except (ImportError, ModuleNotFoundError):
     import backend.core.auth as auth_mod
     from backend.data.schemas.action_contract import Action, ActionStatus, RiskLevel
     from backend.services.action_store import action_store
+    from backend.auth_test_support import create_temp_auth_service, seed_active_session_from_claims
 
 
 class TestV3SessionFailClosed(unittest.TestCase):
@@ -244,15 +247,17 @@ class TestV3SessionFailClosed(unittest.TestCase):
             identity2 = auth_mod.get_current_identity(req2, credentials=None)
             self.assertIsNone(identity2.session_id)
 
-        # Environment 3: Production mode with JWT token that has no session_id claim
+        # Environment 3: Production mode with JWT token lacking mandatory session/jti/nbf claims MUST fail closed (401)
+        from fastapi import HTTPException
         jwt_no_sess = self._create_jwt({"sub": "prod_tester_01"})
         req3 = DummyRequest({"authorization": f"Bearer {jwt_no_sess}"})
         with patch.object(auth_mod, "SAGE_ENV", "production"), \
              patch.object(auth_mod, "IS_PRODUCTION", True), \
              patch.object(auth_mod, "SAGE_AUTH_PROVIDER", "jwt"), \
              patch.object(auth_mod, "SAGE_AUTH_ENABLED", True):
-            identity3 = auth_mod.get_current_identity(req3, credentials=None)
-            self.assertIsNone(identity3.session_id)
+            with self.assertRaises(HTTPException) as ctx3:
+                auth_mod.get_current_identity(req3, credentials=None)
+            self.assertEqual(ctx3.exception.status_code, 401)
 
     # -------------------------------------------------------------------------
     # 6. Header vs Token Binding Tests (Prompt 39 Correction 5d)
@@ -1033,14 +1038,17 @@ print("PASS_FAIL_CLOSED")
 
             base_valid_claims = {
                 "sub": "user_prod_01",
+                "jti": f"jti_{uuid.uuid4().hex}",
                 "iss": issuer,
                 "aud": audience,
-                "exp": now + 3600,
+                "exp": now + 600,
+                "nbf": now,
                 "iat": now,
                 "roles": ["operator"],
                 "tenant_id": "tenant_default",
                 "workspace_id": "workspace_default",
-                "session_id": "session_valid_01"
+                "session_id": "session_valid_01",
+                "sid": "session_valid_01",
             }
 
             # 1. Wrong issuer
@@ -1121,6 +1129,14 @@ print("PASS_FAIL_CLOSED")
                 provider.authenticate_token(tampered_tok)
             self.assertEqual(ctx.exception.status_code, 401)
 
+            # 10b. Missing jti or nbf rejected in production
+            for req_claim in ("jti", "nbf"):
+                missing_c = dict(base_valid_claims)
+                missing_c.pop(req_claim)
+                with self.assertRaises(HTTPException) as ctx:
+                    provider.authenticate_token(_encode_token(missing_c))
+                self.assertEqual(ctx.exception.status_code, 401)
+
             # 11. One valid token must pass!
             ident = provider.authenticate_token(valid_tok)
             self.assertEqual(ident.user_id, "user_prod_01")
@@ -1136,16 +1152,20 @@ print("PASS_FAIL_CLOSED")
         now = int(time.time())
         token_payload = {
             "sub": "user_prod_suite_01",
+            "jti": f"jti_{uuid.uuid4().hex}",
             "tenant_id": "tenant_prod_positive",
             "workspace_id": "workspace_default",
             "roles": ["administrator", "manager", "operator"],
             "clearance_level": 3,
             "assigned_plants": ["plant_mumbai", "*"],
             "session_id": "session_prod_pos_01",
+            "sid": "session_prod_pos_01",
+            "status": "ACTIVE",
             "iss": SAGE_AUTH_ISSUER,
             "aud": SAGE_AUTH_AUDIENCE,
             "iat": now,
-            "exp": now + 3600
+            "nbf": now,
+            "exp": now + 600
         }
         token = jwt.encode(token_payload, SAGE_SECRET_KEY, algorithm="HS256")
         headers = {
@@ -1153,112 +1173,120 @@ print("PASS_FAIL_CLOSED")
             "X-Tenant-ID": "tenant_prod_positive"
         }
 
-        with patch.object(auth_mod, "SAGE_ENV", "production"), \
-             patch.object(auth_mod, "IS_PRODUCTION", True), \
-             patch.object(auth_mod, "SAGE_AUTH_PROVIDER", "jwt"), \
-             patch.object(auth_mod, "SAGE_AUTH_ENABLED", True):
+        auth_svc, auth_tmpdir = create_temp_auth_service()
+        seed_active_session_from_claims(auth_svc, token_payload)
+        try:
+            with patch.object(auth_mod, "SAGE_ENV", "production"), \
+                 patch.object(auth_mod, "IS_PRODUCTION", True), \
+                 patch.object(auth_mod, "SAGE_AUTH_PROVIDER", "jwt"), \
+                 patch.object(auth_mod, "SAGE_AUTH_ENABLED", True), \
+                 patch.object(auth_mod, "auth_session_service", auth_svc):
 
-            # 1. Create connection
-            create_payload = {
-                "database_type": "SQLITE",
-                "connection_string": "sqlite:///./dynamic_datacore.sqlite",
-                "access_mode": "READ_ONLY",
-                "data_mode": "REAL"
-            }
-            resp_create = self.client.post("/api/v3/database/connections", json=create_payload, headers=headers)
-            self.assertEqual(resp_create.status_code, 201)
-            create_data = resp_create.json()
-            self.assertTrue(create_data.get("success"))
-            conn_id = create_data["connection"]["connection_id"]
+                # 1. Create connection
+                create_payload = {
+                    "database_type": "SQLITE",
+                    "connection_string": "sqlite:///./dynamic_datacore.sqlite",
+                    "access_mode": "READ_ONLY",
+                    "data_mode": "REAL"
+                }
+                resp_create = self.client.post("/api/v3/database/connections", json=create_payload, headers=headers)
+                self.assertEqual(resp_create.status_code, 201)
+                create_data = resp_create.json()
+                self.assertTrue(create_data.get("success"))
+                conn_id = create_data["connection"]["connection_id"]
 
-            # 2. List connections
-            resp_list = self.client.get("/api/v3/database/connections", headers=headers)
-            self.assertEqual(resp_list.status_code, 200)
-            list_data = resp_list.json()
-            self.assertTrue(list_data.get("success"))
+                # 2. List connections
+                resp_list = self.client.get("/api/v3/database/connections", headers=headers)
+                self.assertEqual(resp_list.status_code, 200)
+                list_data = resp_list.json()
+                self.assertTrue(list_data.get("success"))
 
-            # 3. Revoke (own session)
-            resp_revoke = self.client.post(f"/api/v3/database/connections/{conn_id}/revoke", headers=headers)
-            self.assertEqual(resp_revoke.status_code, 200)
-            revoke_data = resp_revoke.json()
-            self.assertTrue(revoke_data.get("success"))
-            self.assertEqual(revoke_data["connection"]["status"], "REVOKED")
+                # 3. Revoke (own session)
+                resp_revoke = self.client.post(f"/api/v3/database/connections/{conn_id}/revoke", headers=headers)
+                self.assertEqual(resp_revoke.status_code, 200)
+                revoke_data = resp_revoke.json()
+                self.assertTrue(revoke_data.get("success"))
+                self.assertEqual(revoke_data["connection"]["status"], "REVOKED")
 
-            # 4. Action execute
-            act_exec = Action(
-                action_type="ADJUST_REORDER_POINT",
-                tenant_id="tenant_prod_positive",
-                workspace_id="workspace_default",
-                session_id="session_prod_pos_01",
-                status=ActionStatus.APPROVED,
-                requires_approval=False,
-                system_risk_level=RiskLevel.LOW,
-                parameters={"sku": "SKU-PROD-01", "reorder_point": 10},
-                target={"resource_type": "INVENTORY_ITEM", "resource_id": "SKU-PROD-01", "plant_id": "plant_mumbai"},
-                reason={"summary": "Production positive test execute", "reason_code": "STOCK_LOW", "trigger": "MANUAL", "business_impact": "LOW"}
-            )
-            action_store.save(act_exec)
+                # 4. Action execute
+                act_exec = Action(
+                    action_type="ADJUST_REORDER_POINT",
+                    tenant_id="tenant_prod_positive",
+                    workspace_id="workspace_default",
+                    session_id="session_prod_pos_01",
+                    status=ActionStatus.APPROVED,
+                    requires_approval=False,
+                    system_risk_level=RiskLevel.LOW,
+                    parameters={"sku": "SKU-PROD-01", "reorder_point": 10},
+                    target={"resource_type": "INVENTORY_ITEM", "resource_id": "SKU-PROD-01", "plant_id": "plant_mumbai"},
+                    reason={"summary": "Production positive test execute", "reason_code": "STOCK_LOW", "trigger": "MANUAL", "business_impact": "LOW"}
+                )
+                action_store.save(act_exec)
 
-            resp_act = self.client.post(
-                f"/api/v3/actions/{act_exec.action_id}/execute",
-                json={"dry_run": True},
-                headers=headers
-            )
-            self.assertEqual(resp_act.status_code, 200)
-            self.assertTrue(resp_act.json().get("success"))
+                resp_act = self.client.post(
+                    f"/api/v3/actions/{act_exec.action_id}/execute",
+                    json={"dry_run": True},
+                    headers=headers
+                )
+                self.assertEqual(resp_act.status_code, 200)
+                self.assertTrue(resp_act.json().get("success"))
 
-            # 5. Policy evaluate (on an action in PROPOSED state)
-            act_eval = Action(
-                action_type="ADJUST_REORDER_POINT",
-                tenant_id="tenant_prod_positive",
-                workspace_id="workspace_default",
-                session_id="session_prod_pos_01",
-                status=ActionStatus.PROPOSED,
-                requires_approval=True,
-                system_risk_level=RiskLevel.LOW,
-                parameters={"sku": "SKU-PROD-02", "reorder_point": 20},
-                target={"resource_type": "INVENTORY_ITEM", "resource_id": "SKU-PROD-02", "plant_id": "plant_mumbai"},
-                reason={"summary": "Production positive test evaluate", "reason_code": "STOCK_LOW", "trigger": "MANUAL", "business_impact": "LOW"}
-            )
-            action_store.save(act_eval)
+                # 5. Policy evaluate (on an action in PROPOSED state)
+                act_eval = Action(
+                    action_type="ADJUST_REORDER_POINT",
+                    tenant_id="tenant_prod_positive",
+                    workspace_id="workspace_default",
+                    session_id="session_prod_pos_01",
+                    status=ActionStatus.PROPOSED,
+                    requires_approval=True,
+                    system_risk_level=RiskLevel.LOW,
+                    parameters={"sku": "SKU-PROD-02", "reorder_point": 20},
+                    target={"resource_type": "INVENTORY_ITEM", "resource_id": "SKU-PROD-02", "plant_id": "plant_mumbai"},
+                    reason={"summary": "Production positive test evaluate", "reason_code": "STOCK_LOW", "trigger": "MANUAL", "business_impact": "LOW"}
+                )
+                action_store.save(act_eval)
 
-            resp_eval = self.client.post(
-                "/api/v3/policies/evaluate",
-                json={"action_id": act_eval.action_id},
-                headers=headers
-            )
-            self.assertEqual(resp_eval.status_code, 200)
-            self.assertTrue(resp_eval.json().get("success"))
+                resp_eval = self.client.post(
+                    "/api/v3/policies/evaluate",
+                    json={"action_id": act_eval.action_id},
+                    headers=headers
+                )
+                self.assertEqual(resp_eval.status_code, 200)
+                self.assertTrue(resp_eval.json().get("success"))
 
-            # 6. Transaction execute (planned from an action)
-            act_plan = Action(
-                action_type="ADJUST_REORDER_POINT",
-                tenant_id="tenant_prod_positive",
-                workspace_id="workspace_default",
-                session_id="session_prod_pos_01",
-                status=ActionStatus.APPROVED,
-                requires_approval=False,
-                system_risk_level=RiskLevel.LOW,
-                parameters={"sku": "SKU-PROD-03", "reorder_point": 30},
-                target={"resource_type": "INVENTORY_ITEM", "resource_id": "SKU-PROD-03", "plant_id": "plant_mumbai"},
-                reason={"summary": "Production positive test transaction", "reason_code": "STOCK_LOW", "trigger": "MANUAL", "business_impact": "LOW"}
-            )
-            action_store.save(act_plan)
+                # 6. Transaction execute (planned from an action)
+                act_plan = Action(
+                    action_type="ADJUST_REORDER_POINT",
+                    tenant_id="tenant_prod_positive",
+                    workspace_id="workspace_default",
+                    session_id="session_prod_pos_01",
+                    status=ActionStatus.APPROVED,
+                    requires_approval=False,
+                    system_risk_level=RiskLevel.LOW,
+                    parameters={"sku": "SKU-PROD-03", "reorder_point": 30},
+                    target={"resource_type": "INVENTORY_ITEM", "resource_id": "SKU-PROD-03", "plant_id": "plant_mumbai"},
+                    reason={"summary": "Production positive test transaction", "reason_code": "STOCK_LOW", "trigger": "MANUAL", "business_impact": "LOW"}
+                )
+                action_store.save(act_plan)
 
-            resp_plan = self.client.post(
-                "/api/v3/transactions/plan",
-                json={"action_id": act_plan.action_id, "idempotency_key": f"idemp_{time.time_ns()}"},
-                headers=headers
-            )
-            self.assertEqual(resp_plan.status_code, 201)
-            tx_id = resp_plan.json()["transaction"]["transaction_id"]
+                resp_plan = self.client.post(
+                    "/api/v3/transactions/plan",
+                    json={"action_id": act_plan.action_id, "idempotency_key": f"idemp_{time.time_ns()}"},
+                    headers=headers
+                )
+                self.assertEqual(resp_plan.status_code, 201)
+                tx_id = resp_plan.json()["transaction"]["transaction_id"]
 
-            resp_tx = self.client.post(
-                f"/api/v3/transactions/{tx_id}/execute",
-                headers=headers
-            )
-            self.assertEqual(resp_tx.status_code, 200)
-            self.assertTrue(resp_tx.json().get("success"))
+                resp_tx = self.client.post(
+                    f"/api/v3/transactions/{tx_id}/execute",
+                    headers=headers
+                )
+                self.assertEqual(resp_tx.status_code, 200)
+                self.assertTrue(resp_tx.json().get("success"))
+        finally:
+            auth_svc.repository.engine.dispose()
+            if auth_tmpdir:
+                auth_tmpdir.cleanup()
 
     def test_revoke_authority_and_clearance_level(self):
         """A7: Revoke authority:

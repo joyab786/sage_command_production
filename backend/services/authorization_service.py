@@ -241,6 +241,10 @@ CANONICAL_PERMISSIONS: List[Permission] = [
 
     # System Administration (Strictly Non-Operational)
     Permission(permission_id="user.manage", resource="user", action="manage", description="Create, update, or suspend user identities", is_sensitive=True),
+    Permission(permission_id="user.suspend", resource="user", action="suspend", description="Suspend or revoke user accounts and invalidate active sessions", is_sensitive=True),
+    Permission(permission_id="session.read", resource="session", action="read", description="View own active authenticated sessions"),
+    Permission(permission_id="session.revoke", resource="session", action="revoke", description="Revoke own authenticated sessions", is_sensitive=True),
+    Permission(permission_id="session.admin", resource="session", action="admin", description="Administratively revoke sessions within tenant/workspace scope", is_sensitive=True),
     Permission(permission_id="system.config", resource="system", action="config", description="Configure platform infrastructure and endpoints", is_sensitive=True),
     Permission(permission_id="tenant.admin", resource="tenant", action="admin", description="Tenant configuration and quota administration", is_sensitive=True),
     Permission(permission_id="role.assign", resource="role", action="assign", description="Assign roles to identities", is_sensitive=True),
@@ -276,7 +280,7 @@ SYSTEM_ROLES: List[Role] = [
         role_id="VIEWER",
         name="Viewer",
         scope_type=RoleScopeType.SYSTEM,
-        permissions=["telemetry.read", "database.read", "action.read", "policy.read", "transaction.read", "ontology.read", "knowledge_graph.read", "digital_twin.read", "data_quality.read", "incidents.read", "rca.read", "blast_radius.read", "predictive_maintenance.read", "demand_forecasting.read", "supplier_risk.read", "sensor_fusion.read", "what_if_simulation.read", "optimization.read", "decision_engine.read", "evidence_explainability.read", "confidence_uncertainty.read", "sop_rag.read", "memory.read", "mission.read", "mission.verification.read", "events.read", "events.dispatch.read", "autonomy.read", "learning.prediction.read", "learning.outcome.read", "learning.evaluation.read"],
+        permissions=["telemetry.read", "database.read", "action.read", "policy.read", "transaction.read", "ontology.read", "knowledge_graph.read", "digital_twin.read", "data_quality.read", "incidents.read", "rca.read", "blast_radius.read", "predictive_maintenance.read", "demand_forecasting.read", "supplier_risk.read", "sensor_fusion.read", "what_if_simulation.read", "optimization.read", "decision_engine.read", "evidence_explainability.read", "confidence_uncertainty.read", "sop_rag.read", "memory.read", "mission.read", "mission.verification.read", "events.read", "events.dispatch.read", "autonomy.read", "learning.prediction.read", "learning.outcome.read", "learning.evaluation.read", "session.read", "session.revoke"],
         inherits_from=[],
         description="Read-only observer access to telemetry, action states, and policy rules.",
         is_system_role=True
@@ -372,7 +376,7 @@ SYSTEM_ROLES: List[Role] = [
         role_id="SECURITY_ADMIN",
         name="Security Administrator",
         scope_type=RoleScopeType.SYSTEM,
-        permissions=["policy.manage", "security.audit", "role.manage", "audit.read", "data_quality.manage", "incidents.admin", "demand_forecasting.admin", "autonomy.grant", "autonomy.admin"],
+        permissions=["policy.manage", "security.audit", "role.manage", "audit.read", "data_quality.manage", "incidents.admin", "demand_forecasting.admin", "autonomy.grant", "autonomy.admin", "session.admin", "user.suspend", "user.manage"],
         inherits_from=["VIEWER"],
         description="Security and governance officer responsible for policy rules and authorization role definitions.",
         is_system_role=True

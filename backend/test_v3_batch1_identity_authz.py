@@ -14,11 +14,13 @@ with isolated temp SQLite databases and proper try/finally cleanup.
 import os
 import sys
 import time
+import uuid
 import sqlite3
 import tempfile
 import threading
 import unittest
 import subprocess
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import jwt
@@ -77,6 +79,7 @@ try:
         PredictionType,
         DataMode,
     )
+    from auth_test_support import create_temp_auth_service, seed_active_session_from_claims
 except ModuleNotFoundError:
     from backend.server import app
     from backend.core import auth as auth_mod
@@ -129,20 +132,53 @@ except ModuleNotFoundError:
         PredictionType,
         DataMode,
     )
+    from backend.auth_test_support import create_temp_auth_service, seed_active_session_from_claims
 
 
 TEST_SECRET = "batch1_production_test_secret_key_min_32_bytes_0123456789abcdef"
 TEST_ISSUER = "https://auth.batch1.test"
 TEST_AUDIENCE = "sagecommand_api_test"
 
+_ACTIVE_BATCH1_AUTH_SVC = None
+
+
+@contextmanager
+def _prod_auth_context():
+    """Creates an isolated temp SQLite AuthSessionService for production-mode route tests."""
+    global _ACTIVE_BATCH1_AUTH_SVC
+    svc, tmpdir = create_temp_auth_service()
+    prev = _ACTIVE_BATCH1_AUTH_SVC
+    _ACTIVE_BATCH1_AUTH_SVC = svc
+    try:
+        with patch.multiple(
+            auth_mod,
+            IS_PRODUCTION=True,
+            SAGE_AUTH_ENABLED=True,
+            SAGE_AUTH_PROVIDER="jwt",
+            SAGE_SECRET_KEY=TEST_SECRET,
+            SAGE_AUTH_ISSUER=TEST_ISSUER,
+            SAGE_AUTH_AUDIENCE=TEST_AUDIENCE,
+            SAGE_JWT_ALGORITHMS=["HS256"],
+            auth_session_service=svc,
+        ):
+            yield svc
+    finally:
+        _ACTIVE_BATCH1_AUTH_SVC = prev
+        svc.repository.engine.dispose()
+        if tmpdir:
+            tmpdir.cleanup()
+
 
 def _make_jwt(overrides=None, secret=TEST_SECRET, alg="HS256", drop_claims=None):
     now = int(time.time())
+    sid = f"sess_{uuid.uuid4().hex[:12]}"
     payload = {
-        "sub": "user_01",
+        "sub": f"user_{uuid.uuid4().hex[:8]}",
+        "jti": f"jti_{uuid.uuid4().hex}",
         "tenant_id": "tenant_A",
         "workspace_id": "workspace_A",
-        "session_id": "sess_A_01",
+        "session_id": sid,
+        "sid": sid,
         "roles": ["VIEWER"],
         "assigned_plants": ["plant_A"],
         "clearance_level": 1,
@@ -150,13 +186,18 @@ def _make_jwt(overrides=None, secret=TEST_SECRET, alg="HS256", drop_claims=None)
         "iss": TEST_ISSUER,
         "aud": TEST_AUDIENCE,
         "iat": now,
-        "exp": now + 3600,
+        "nbf": now,
+        "exp": now + 600,
     }
     if overrides:
         payload.update(overrides)
+        if "session_id" in overrides and "sid" not in overrides:
+            payload["sid"] = overrides["session_id"]
     if drop_claims:
         for k in drop_claims:
             payload.pop(k, None)
+    if _ACTIVE_BATCH1_AUTH_SVC is not None and (payload.get("status", "ACTIVE") == "ACTIVE"):
+        seed_active_session_from_claims(_ACTIVE_BATCH1_AUTH_SVC, payload)
     return jwt.encode(payload, secret, algorithm=alg)
 
 
@@ -411,7 +452,10 @@ class TestBatch1AuthorizationAndScope(unittest.TestCase):
 
 class TestBatch1RouteProtection(unittest.TestCase):
     def setUp(self):
+        global _ACTIVE_BATCH1_AUTH_SVC
         self.client = TestClient(app)
+        self.auth_svc, self.auth_tmpdir = create_temp_auth_service()
+        _ACTIVE_BATCH1_AUTH_SVC = self.auth_svc
         self.patchers = [
             patch.object(auth_mod, "IS_PRODUCTION", True),
             patch.object(auth_mod, "SAGE_AUTH_ENABLED", True),
@@ -420,13 +464,19 @@ class TestBatch1RouteProtection(unittest.TestCase):
             patch.object(auth_mod, "SAGE_AUTH_ISSUER", TEST_ISSUER),
             patch.object(auth_mod, "SAGE_AUTH_AUDIENCE", TEST_AUDIENCE),
             patch.object(auth_mod, "SAGE_JWT_ALGORITHMS", ["HS256"]),
+            patch.object(auth_mod, "auth_session_service", self.auth_svc),
         ]
         for p in self.patchers:
             p.start()
 
     def tearDown(self):
+        global _ACTIVE_BATCH1_AUTH_SVC
         for p in reversed(self.patchers):
             p.stop()
+        _ACTIVE_BATCH1_AUTH_SVC = None
+        self.auth_svc.repository.engine.dispose()
+        if self.auth_tmpdir:
+            self.auth_tmpdir.cleanup()
 
     def test_digital_twin_endpoints_require_auth_and_permissions(self):
         # Unauthenticated read & write must fail closed with 401
@@ -651,16 +701,7 @@ class TestBatch1FinalVerificationRegressions(unittest.TestCase):
 
     def test_policy_api_blocks_global_policy_id_collision(self):
         client = TestClient(app)
-        with patch.multiple(
-            auth_mod,
-            IS_PRODUCTION=True,
-            SAGE_AUTH_ENABLED=True,
-            SAGE_AUTH_PROVIDER="jwt",
-            SAGE_SECRET_KEY=TEST_SECRET,
-            SAGE_AUTH_ISSUER=TEST_ISSUER,
-            SAGE_AUTH_AUDIENCE=TEST_AUDIENCE,
-            SAGE_JWT_ALGORITHMS=["HS256"],
-        ):
+        with _prod_auth_context():
             sec_a_tok = _make_jwt({"tenant_id": "tenant_A", "workspace_id": "workspace_A", "roles": ["SECURITY_ADMIN"], "assigned_plants": ["plant_A"]})
             overwrite = Policy(
                 policy_id="POL-DEFAULT-SHUTDOWN-DENY",
@@ -805,16 +846,7 @@ class TestBatch1FinalVerificationRegressions(unittest.TestCase):
 
     def test_sop_rag_lifecycle_uses_authoritative_rbac_for_jwt_admin(self):
         client = TestClient(app)
-        with patch.multiple(
-            auth_mod,
-            IS_PRODUCTION=True,
-            SAGE_AUTH_ENABLED=True,
-            SAGE_AUTH_PROVIDER="jwt",
-            SAGE_SECRET_KEY=TEST_SECRET,
-            SAGE_AUTH_ISSUER=TEST_ISSUER,
-            SAGE_AUTH_AUDIENCE=TEST_AUDIENCE,
-            SAGE_JWT_ALGORITHMS=["HS256"],
-        ):
+        with _prod_auth_context():
             # Spoofed permissions claim on VIEWER JWT must NOT grant sop_rag.admin
             spoof_viewer = _make_jwt({"roles": ["VIEWER"], "permissions": ["sop_rag.admin"], "assigned_plants": ["plant_A"]})
             resp_spoof = client.patch(
@@ -833,16 +865,7 @@ class TestBatch1FinalVerificationRegressions(unittest.TestCase):
 
     def test_confidence_uncertainty_entity_summary_enforces_plant_scope(self):
         client = TestClient(app)
-        with patch.multiple(
-            auth_mod,
-            IS_PRODUCTION=True,
-            SAGE_AUTH_ENABLED=True,
-            SAGE_AUTH_PROVIDER="jwt",
-            SAGE_SECRET_KEY=TEST_SECRET,
-            SAGE_AUTH_ISSUER=TEST_ISSUER,
-            SAGE_AUTH_AUDIENCE=TEST_AUDIENCE,
-            SAGE_JWT_ALGORITHMS=["HS256"],
-        ):
+        with _prod_auth_context():
             empty_plant_tok = _make_jwt({"roles": ["VIEWER"], "assigned_plants": []})
             resp = client.get(
                 "/api/v3/confidence-uncertainty/entity/ent_1/summary",
@@ -931,16 +954,8 @@ class TestBatch1FinalVerificationRegressions(unittest.TestCase):
         deny_mock.effect = AuthzDecisionEffect.DENY
         deny_mock.reason = MagicMock()  # Non-JSON-serializable object
 
-        with patch.multiple(
-            auth_mod,
-            IS_PRODUCTION=True,
-            SAGE_AUTH_ENABLED=True,
-            SAGE_AUTH_PROVIDER="jwt",
-            SAGE_SECRET_KEY=TEST_SECRET,
-            SAGE_AUTH_ISSUER=TEST_ISSUER,
-            SAGE_AUTH_AUDIENCE=TEST_AUDIENCE,
-            SAGE_JWT_ALGORITHMS=["HS256"],
-        ), patch.object(pm_routes.authorization_service, "evaluate", return_value=deny_mock), \
+        with _prod_auth_context(), \
+             patch.object(pm_routes.authorization_service, "evaluate", return_value=deny_mock), \
              patch.object(br_routes.authorization_service, "evaluate", return_value=deny_mock):
             tok = _make_jwt({"tenant_id": "tenant_A", "workspace_id": "workspace_A", "roles": ["VIEWER"], "assigned_plants": ["plant_A"]})
             headers = {"Authorization": f"Bearer {tok}"}
@@ -967,16 +982,7 @@ class TestBatch1FinalVerificationRegressions(unittest.TestCase):
 
     def test_database_routes_deny_manager_and_high_clearance_without_admin_permission(self):
         client = TestClient(app)
-        with patch.multiple(
-            auth_mod,
-            IS_PRODUCTION=True,
-            SAGE_AUTH_ENABLED=True,
-            SAGE_AUTH_PROVIDER="jwt",
-            SAGE_SECRET_KEY=TEST_SECRET,
-            SAGE_AUTH_ISSUER=TEST_ISSUER,
-            SAGE_AUTH_AUDIENCE=TEST_AUDIENCE,
-            SAGE_JWT_ALGORITHMS=["HS256"],
-        ):
+        with _prod_auth_context():
             mgr_high_clearance = _make_jwt({
                 "tenant_id": "tenant_A",
                 "workspace_id": "workspace_A",
@@ -994,16 +1000,7 @@ class TestBatch1FinalVerificationRegressions(unittest.TestCase):
 
     def test_cross_tenant_and_inactive_identity_remain_denied_on_batch1_routes(self):
         client = TestClient(app)
-        with patch.multiple(
-            auth_mod,
-            IS_PRODUCTION=True,
-            SAGE_AUTH_ENABLED=True,
-            SAGE_AUTH_PROVIDER="jwt",
-            SAGE_SECRET_KEY=TEST_SECRET,
-            SAGE_AUTH_ISSUER=TEST_ISSUER,
-            SAGE_AUTH_AUDIENCE=TEST_AUDIENCE,
-            SAGE_JWT_ALGORITHMS=["HS256"],
-        ):
+        with _prod_auth_context():
             inactive_tok = _make_jwt({"status": "PENDING", "roles": ["ADMINISTRATOR"], "assigned_plants": ["*"]})
             r_inactive = client.post(
                 "/api/v3/database/connections",
@@ -1480,16 +1477,7 @@ class TestBatch1SecurityClosure(unittest.TestCase):
             onto_svc.create_entity(identity=sys_wa, entity_id="api_m1", entity_type=EntityType.MACHINE, canonical_name="API M1", display_name="API M1", workspace_id="ws_A", plant_id="plant_1")
 
             client = TestClient(app)
-            with patch.multiple(
-                auth_mod,
-                IS_PRODUCTION=True,
-                SAGE_AUTH_ENABLED=True,
-                SAGE_AUTH_PROVIDER="jwt",
-                SAGE_SECRET_KEY=TEST_SECRET,
-                SAGE_AUTH_ISSUER=TEST_ISSUER,
-                SAGE_AUTH_AUDIENCE=TEST_AUDIENCE,
-                SAGE_JWT_ALGORITHMS=["HS256"],
-            ), patch.object(dt_routes, "digital_twin_service", dt_svc):
+            with _prod_auth_context(), patch.object(dt_routes, "digital_twin_service", dt_svc):
                 tok_wa_p1 = _make_jwt({"tenant_id": "tenant_A", "workspace_id": "ws_A", "roles": ["PLANT_MANAGER"], "assigned_plants": ["plant_1"]})
                 tok_wb_p1 = _make_jwt({"tenant_id": "tenant_A", "workspace_id": "ws_B", "roles": ["PLANT_MANAGER"], "assigned_plants": ["plant_1"]})
                 tok_wa_p2 = _make_jwt({"tenant_id": "tenant_A", "workspace_id": "ws_A", "roles": ["PLANT_MANAGER"], "assigned_plants": ["plant_2"]})

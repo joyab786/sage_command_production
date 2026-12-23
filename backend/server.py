@@ -9,10 +9,13 @@ from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 try:
     from core.config import SAGE_ALLOWED_ORIGINS, IS_PRODUCTION
     from core.auth import verify_production_boot_guards
+    from migrations.auth_revocation.runner import LATEST_AUTH_SCHEMA_VERSION
+    from services.auth_session_service import auth_session_service
     from governance.middleware import (
         SecurityHeadersMiddleware,
         RequestSizeLimiterMiddleware,
@@ -20,6 +23,7 @@ try:
     )
     from services.simulator import run_factory_simulation_loop
     from api.routes import router as api_router
+    from api.auth_routes import router as auth_router
     from api.websocket import router as ws_router
     from api.database_routes import router as database_router
     from api.action_routes import router as action_router
@@ -69,6 +73,8 @@ try:
 except (ImportError, ModuleNotFoundError):
     from backend.core.config import SAGE_ALLOWED_ORIGINS, IS_PRODUCTION
     from backend.core.auth import verify_production_boot_guards
+    from backend.migrations.auth_revocation.runner import LATEST_AUTH_SCHEMA_VERSION
+    from backend.services.auth_session_service import auth_session_service
     from backend.governance.middleware import (
         SecurityHeadersMiddleware,
         RequestSizeLimiterMiddleware,
@@ -76,6 +82,7 @@ except (ImportError, ModuleNotFoundError):
     )
     from backend.services.simulator import run_factory_simulation_loop
     from backend.api.routes import router as api_router
+    from backend.api.auth_routes import router as auth_router
     from backend.api.websocket import router as ws_router
     from backend.api.database_routes import router as database_router
     from backend.api.action_routes import router as action_router
@@ -174,9 +181,14 @@ async def lifespan(app: FastAPI):
         print(" [Server Startup] Registering Closed-Loop Outcome Learning Event Handler...")
         outcome_learning_event_handler.register_subscriptions()
 
+    print(" [Server Startup] Starting Auth Revocation background workers...")
+    auth_session_service.start_background_workers()
+
     yield
 
     # Shutdown
+    print(" [Server Shutdown] Stopping Auth Revocation background workers...")
+    auth_session_service.stop_background_workers()
     print(" [Server Shutdown] Cancelling Factory Simulator background anomaly generator...")
     sim_task.cancel()
     try:
@@ -224,6 +236,7 @@ app.add_middleware(
 
 # Include API Routers
 app.include_router(api_router)
+app.include_router(auth_router)
 app.include_router(ws_router)
 app.include_router(database_router)
 app.include_router(action_router)
@@ -261,6 +274,39 @@ app.include_router(feedback_router)
 app.include_router(autonomy_router)
 app.include_router(outcome_learning_router)
 
+
+@app.get("/health/live", tags=["Health"])
+async def health_live():
+    """Process liveness endpoint (independent of external dependencies)."""
+    return {"status": "alive"}
+
+
+@app.get("/health/ready", tags=["Health"])
+async def health_ready():
+    """Readiness probe verifying persistent auth revocation store reachability and schema."""
+    if not auth_session_service.ping():
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not_ready", "auth_store": "unreachable"},
+        )
+    try:
+        schema_ver = auth_session_service.get_schema_version()
+    except Exception:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not_ready", "auth_store": "schema_check_failed"},
+        )
+    if schema_ver != LATEST_AUTH_SCHEMA_VERSION:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "not_ready",
+                "auth_store": "schema_mismatch",
+                "applied_version": schema_ver,
+                "expected_version": LATEST_AUTH_SCHEMA_VERSION,
+            },
+        )
+    return {"status": "ready", "auth_store": "ok", "schema_version": schema_ver}
 
 
 # BOOT SEQUENCE

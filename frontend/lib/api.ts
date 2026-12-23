@@ -1,3 +1,16 @@
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+function getCookieValue(name: string): string | null {
+  if (typeof document === "undefined") return null;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = document.cookie.match(new RegExp("(?:^|; )" + escaped + "=([^;]*)"));
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+export function getCsrfToken(): string | null {
+  return getCookieValue("sage_csrf_token");
+}
+
 export function getClientSessionId(): string {
   if (typeof window === "undefined") return "session_dev_client";
   let sid = localStorage.getItem("sage_session_id");
@@ -5,7 +18,6 @@ export function getClientSessionId(): string {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
       sid = "session_" + crypto.randomUUID();
     } else {
-      // Fallback for non-secure contexts where crypto.randomUUID is unavailable
       sid = "session_" + Math.random().toString(36).substring(2, 10);
     }
     localStorage.setItem("sage_session_id", sid);
@@ -20,23 +32,87 @@ export function resetClientSession(): void {
   }
 }
 
+export async function exchangeIdpSession(idpJwt: string) {
+  const res = await fetch(`${API_BASE}/api/v3/auth/session/exchange`, {
+    method: "POST",
+    credentials: "include",
+    headers: { Authorization: `Bearer ${idpJwt}` },
+  });
+  if (!res.ok) {
+    throw new Error(`Session exchange failed: ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function refreshAuthSession(tenantId: string, workspaceId: string) {
+  const csrf = getCsrfToken();
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (csrf) headers["X-CSRF-Token"] = csrf;
+  const res = await fetch(`${API_BASE}/api/v3/auth/refresh`, {
+    method: "POST",
+    credentials: "include",
+    headers,
+    body: JSON.stringify({ tenant_id: tenantId, workspace_id: workspaceId }),
+  });
+  if (!res.ok) {
+    throw new Error(`Session refresh failed: ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function logoutAuthSession() {
+  const csrf = getCsrfToken();
+  const headers: Record<string, string> = {};
+  if (csrf) headers["X-CSRF-Token"] = csrf;
+  const res = await fetch(`${API_BASE}/api/v3/auth/logout`, {
+    method: "POST",
+    credentials: "include",
+    headers,
+  });
+  resetClientSession();
+  if (!res.ok) {
+    throw new Error(`Logout failed: ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function listAuthSessions(activeOnly: boolean = true) {
+  return fetchSage(`/api/v3/auth/sessions?active_only=${activeOnly}`);
+}
+
+export async function revokeAuthSession(sessionId: string, reason: string = "user_revoked") {
+  return fetchSage(`/api/v3/auth/sessions/${encodeURIComponent(sessionId)}/revoke`, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+}
+
 export async function fetchSage(endpoint: string, options: RequestInit = {}) {
-  const token = (typeof window !== "undefined" && localStorage.getItem("sage_token")) || "manager_token";
-  const defaultHeaders: Record<string, string> = {
-    "Authorization": `Bearer ${token}`,
-    "X-Session-ID": getClientSessionId(),
-  };
+  const method = (options.method || "GET").toUpperCase();
+  const defaultHeaders: Record<string, string> = {};
+  // Attach CSRF double-submit header on unsafe methods for HttpOnly cookie auth
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+    const csrf = getCsrfToken();
+    if (csrf) {
+      defaultHeaders["X-CSRF-Token"] = csrf;
+    }
+  }
   if (options.body && typeof options.body === "string") {
     defaultHeaders["Content-Type"] = "application/json";
   }
 
-  const res = await fetch(`http://localhost:8000${endpoint}`, {
+  const res = await fetch(`${API_BASE}${endpoint}`, {
     ...options,
+    credentials: "include",
     headers: {
       ...defaultHeaders,
       ...((options.headers as Record<string, string>) || {}),
     },
   });
+
+  if (res.status === 401) {
+    resetClientSession();
+  }
 
   if (!res.ok) {
     let errorMsg = `API error: ${res.status}`;
