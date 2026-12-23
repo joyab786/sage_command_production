@@ -7,6 +7,7 @@ without directly generating or executing raw operational SQL statements.
 
 import logging
 from typing import Dict, Any, Optional
+from pydantic import ValidationError
 from langchain_core.tools import tool
 
 logger = logging.getLogger("sagecommand.action_tools")
@@ -334,7 +335,12 @@ def preview_action_impact(
                 )
 
         # Retrieve action strictly within trusted tenant (non-disclosing error if missing/cross-tenant)
-        action = action_store.get_by_id(action_id, auth_tenant)
+        try:
+            action = action_store.get_by_id(action_id, auth_tenant)
+        except ValidationError as val_exc:
+            if any("workspace_id" in (err.get("loc") or ()) for err in val_exc.errors()):
+                return f"ACTION PREVIEW BLOCKED: Missing stored action workspace scope. Action '{action_id}' lacks a valid workspace."
+            raise
         if not action:
             return f"ACTION PREVIEW BLOCKED: Action '{action_id}' not found."
 
@@ -450,7 +456,12 @@ def check_action_policy(
                 )
 
         # Retrieve action strictly within trusted tenant (non-disclosing error if missing/cross-tenant)
-        action = action_store.get_by_id(action_id, auth_tenant)
+        try:
+            action = action_store.get_by_id(action_id, auth_tenant)
+        except ValidationError as val_exc:
+            if any("workspace_id" in (err.get("loc") or ()) for err in val_exc.errors()):
+                return f"ACTION POLICY CHECK BLOCKED: Missing stored action workspace scope. Action '{action_id}' lacks a valid workspace."
+            raise
         if not action:
             return f"ACTION POLICY CHECK BLOCKED: Action '{action_id}' not found."
 
