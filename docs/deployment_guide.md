@@ -1,7 +1,8 @@
 # 🚀 SageCommand V3 — Production Deployment & Infrastructure Guide
 
-> **System**: SageCommand V3 Enterprise Autonomous & Operational Intelligence OS  
-> **Target Environments**: Docker Swarm, Kubernetes, Bare Metal Linux, Railway, AWS ECS / EC2, Vercel  
+> **System**: SageCommand V3 (Supervised MES-Adjacent Industrial Operations Orchestration Prototype)
+> **Assurance Notice (December 2026)**: Autonomous execution and the factory simulator are disabled by default. External PostgreSQL 16 HA provisioning, `execution_fence_v3` schema deployment, dependency pinning, and signed UAT remain prerequisites before any production deployment.
+> **Target Environments**: Docker Swarm, Kubernetes, Bare Metal Linux, Railway, AWS ECS / EC2, Vercel
 > **Audience**: DevSecOps Engineers, Site Reliability Engineers (SRE), and Infrastructure Architects  
 
 ---
@@ -50,6 +51,25 @@ SAGE_AUTH_ISSUER=https://auth.yourdomain.com      # Required in production
 SAGE_AUTH_AUDIENCE=sagecommand_api                # Required in production
 SAGE_JWT_ALGORITHMS=HS256                         # HS256 only in production (RS256 removed until JWKS implemented; 'none' prohibited)
 SAGE_AUTH_SESSION_CLAIM=session_id                # Configurable session claim name; falls back to 'sid' if omitted
+# Persistent JWT & Session Revocation (PostgreSQL 16 REQUIRED in production — empty default fails boot)
+SAGE_AUTH_REVOCATION_DB_URL=postgresql://user:pass@pg-auth.internal:5432/sage_auth
+SAGE_AUTH_CLUSTER_MODE=false                      # Set true in multi-node cluster deployments
+SAGE_AUTH_DB_TIMEOUT_MS=2000
+SAGE_AUTH_CACHE_TTL_SECONDS=0                     # Keep 0 unless rigorously bounded invalidation cache is approved
+SAGE_JWT_MAX_TTL_SECONDS=900                      # Max 15-minute access token TTL
+SAGE_JWT_LEEWAY_SECONDS=30
+SAGE_AUTH_CLOCK_SKEW_GRACE_SECONDS=300
+SAGE_WS_REAUTH_INTERVAL_SECONDS=15
+
+# ==============================================================================
+# 3b. INDUSTRIAL EXECUTION SAFETY DEFAULTS (MUST STAY FALSE IN PRODUCTION)
+# ==============================================================================
+SAGE_SIMULATOR_ENABLED=false                      # Blocked in production even if set true
+SAGE_AUTONOMOUS_EXECUTION_ENABLED=false           # Blocks agent-initiated / autonomous writes (403)
+SAGE_ALLOW_RUNTIME_SCHEMA_DDL=false               # Fails closed with 424 TARGET_SCHEMA_MISSING when tables absent
+# Note: Production REAL transaction writes/rollbacks/reconciliation also require `execution_fence_v3`
+# in the target operational DB (fails closed with 424 FENCING_TABLE_MISSING if absent).
+# Note: SQL Server support requires installing optional `pyodbc` separately.
 
 # ==============================================================================
 # 4. DATABASE GATEWAY SECURITY & NETWORK POLICIES
@@ -113,10 +133,10 @@ SAGE_EVENT_BUS_ENABLED=true
 SAGE_EVENT_BUS_QUEUE_SIZE=5000
 SAGE_EVENT_BUS_MAX_WORKERS=8
 SAGE_EVENT_BUS_MAX_RETRIES=3
-SAGE_CLOSED_LOOP_ENABLED=true
-SAGE_VERIFICATION_EVENT_TRIGGER_ENABLED=true
-SAGE_CLOSED_LOOP_SUBSCRIPTION_SCOPES=tenant_prod:workspace_main:plant_01,tenant_prod:workspace_main:plant_02
-SAGE_OUTCOME_EVALUATION_ENABLED=true
+SAGE_CLOSED_LOOP_ENABLED=false                    # Defaults to false (opt-in only)
+SAGE_VERIFICATION_EVENT_TRIGGER_ENABLED=false     # Defaults to false (opt-in only)
+SAGE_CLOSED_LOOP_SUBSCRIPTION_SCOPES=             # Explicit 'tenant:workspace:plant' comma-separated list (no wildcards)
+SAGE_OUTCOME_EVALUATION_ENABLED=false             # Defaults to false (opt-in only)
 ```
 
 ---

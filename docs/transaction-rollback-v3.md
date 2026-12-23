@@ -1,8 +1,10 @@
 # SAGECOMMAND V3 — TRANSACTION & ROLLBACK ARCHITECTURE
 
+> **Updated December 2026:** Execution and rollback are **no longer HTTP 405 stubs** — they route through the deterministic `ExecutionGateway` (`backend/services/execution_gateway.py`) as a **two-DB coordinated saga with monotonic worker fencing** (NOT cross-DB XA/2PC). See [v3-execution-gateway.md](./v3-execution-gateway.md) for the live 10-gate contract.
+
 ## 1. Executive Summary & Architectural Role
 
-The **Transaction & Rollback Architecture** (Prompt 09) establishes the definitive, deterministic boundary between governance approvals and real-world execution in SageCommand V3. It transforms high-level industrial intents—previously validated, authorized, and policy-approved—into concrete, structured, and auditable operational plans **without performing real-world execution**.
+The **Transaction & Rollback Architecture** transforms governed actions into canonical `TransactionPlan` specifications with full safety-field SHA-256 hashing (`bound_action_hash`, `requires_approval`, `risk_level`, `system_risk_level`, `rollback_plan`, `preconditions`, `invariants`, `expires_at`), atomic two-person approval binding (`approval_plan_hash` + `approval_reference`), durable before-image capture, verified compensating rollback, and two-phase fenced stale-lease reconciliation.
 
 ### Cardinal Architectural Invariant
 
@@ -26,10 +28,10 @@ HUMAN-IN-THE-LOOP APPROVAL (Prompt 05 / V2)
   • Enforces Idempotency & Revalidation against drift
   • side_effects = False, execution_permitted = False
 ═══════════════════════════════════════════════════════════════
-      ↓ (Execution Boundary — Strictly Guarded 405)
-EXECUTION GATEWAY (Future Prompt 10)
+      ↓ (Two-Person /approve -> READY, Monotonic Fencing Token)
+EXECUTION GATEWAY (backend/services/execution_gateway.py)
       ↓
-REAL-WORLD ATOMIC COMMIT / COMPENSATION
+TWO-DB FENCED WRITE / VERIFIED BEFORE-IMAGE COMPENSATION
 ```
 
 ---
@@ -93,8 +95,9 @@ stateDiagram-v2
     FAILED --> CANCELLED
     
     note right of AWAITING_EXECUTION
-      Execution deferred to future Execution Gateway.
-      POST /api/v3/transactions/{id}/execute returns 405.
+      Approval-gated transactions require /approve
+      (transaction.approve, two-person rule) -> READY
+      before ExecutionGateway executes.
     end note
 ```
 
@@ -130,25 +133,13 @@ Prior to any future execution, `POST /api/v3/transactions/{id}/revalidate` verif
 
 ---
 
-## 6. Execution Boundary Enforcement (HTTP 405)
+## 6. Execution & Recovery Status (Supersedes Historical HTTP 405 Note)
 
-To maintain absolute safety, Prompt 09 strictly prohibits autonomous or manual execution:
-
-```python
-@router.post("/{transaction_id}/execute")
-def execute_transaction_boundary(transaction_id: str):
-    raise HTTPException(
-        status_code=status.HTTP_405_METHOD_NOT_ALLOWED,
-        detail="Transaction execution is disabled in Prompt 09. Execution requires the future Execution Gateway."
-    )
-
-@router.post("/{transaction_id}/rollback")
-def rollback_transaction_boundary(transaction_id: str):
-    raise HTTPException(
-        status_code=status.HTTP_405_METHOD_NOT_ALLOWED,
-        detail="Transaction rollback execution is disabled in Prompt 09. Rollback requires the future Execution Gateway."
-    )
-```
+The original Prompt 09 `HTTP 405` stubs have been replaced by live, guarded Execution Gateway routes (`POST /api/v3/transactions/{id}/approve`, `/execute`, `/rollback`). Key live guarantees and boundaries:
+- **Two-DB non-XA coordination:** `transactions_v3` (SQLite) and target operational DBs are separate; production requires `execution_fence_v3` in the operational DB (`424 FENCING_TABLE_MISSING` if absent).
+- **Recoverability limits:** `UPDATE` and `INSERT` capture durable before-images and verify restoration via `fetchmany(2)` strict read-back with per-step checkpoints (`RESTORED_VERIFIED` / `FAILED`). `DELETE` compensation (`DELETE_COMPENSATION_UNSUPPORTED`), unknown ops (`UNSUPPORTED_COMPENSATION_OP`), and empty preimages (`ROLLBACK_PREIMAGE_MISSING`) fail closed.
+- **Honest states:** `COMMITTED`, `ROLLED_BACK`, `PARTIALLY_RECOVERED`, `ROLLBACK_PENDING`, `ROLLBACK_FAILED`, `FAILED_OR_UNKNOWN`, `EXPIRED`.
+- **Single-action model:** Each transaction currently binds a single `action_id`; multi-action distributed sagas are not yet implemented.
 
 ---
 

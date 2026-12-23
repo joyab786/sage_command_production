@@ -23,13 +23,13 @@ Modern smart manufacturing plants, automated assembly lines, and supply chain ne
 ### The Solution: Decoupled Cognitive Architecture
 SageCommand OS bridges this gap by enforcing a **strict separation between cognitive AI reasoning and deterministic physical execution**:
 1. **Intelligent Multi-Agent Synthesis**: A stateful LangGraph network continuously ingests multi-modal sensor telemetry, diagnoses anomalies, models cascading blast-radius risks, and searches global market contexts to formulate optimal resolution strategies.
-2. **Deterministic Write Boundary**: Before any operational mutation can touch a physical database or line controller, it must traverse a **10-Gate Execution Gateway** that verifies cryptographic hashes, RBAC/ABAC clearances, two-person segregation of duties, and hard business policy limits.
-3. **Closed-Loop Self-Calibration**: Following execution, a Continuous Verification Engine monitors physical sensor telemetry over observation windows ($T_{\text{post}}$) to calculate metric drift, score strategy efficacy, and automatically recalibrate model confidence weights for future decisions.
+2. **Deterministic Write Boundary**: Before any operational mutation can touch a connected relational business database, it must traverse a **10-Gate Execution Gateway** enforcing cryptographic plan/action hashes, RBAC/ABAC permissions, two-person approvals, expiry re-checks, live preconditions, unique-key single-row updates, monotonic worker fencing (`execution_fence_v3`), and business policy limits.
+3. **Closed-Loop Self-Calibration (Opt-In)**: When explicitly enabled via configuration (`SAGE_CLOSED_LOOP_ENABLED=true`, `SAGE_OUTCOME_EVALUATION_ENABLED=true` — **both default to `false`**), a verification and outcome-evaluation pipeline tracks post-execution drift and scores strategy outcomes.
 
 ### Core Architectural Pillars
-* 🛡️ **Guarded Autonomy**: Tiered L0–L4 operational autonomy with instant emergency kill-switch revocation.
-* ⚡ **Live Database Hot-Swapping**: Instantly tether to PostgreSQL, MySQL, or SQLite clusters without restarting background agent loops.
-* 📜 **Cryptographic Auditability**: Every decision, approval, and sensor snapshot is anchored in a tamper-evident SHA-256 hash-chained ledger.
+* 🛡️ **Supervised Execution by Default**: Autonomous/agent-initiated writes are disabled by default (`SAGE_AUTONOMOUS_EXECUTION_ENABLED=false`) and require explicit human approval for high-risk or approval-gated actions.
+* ⚡ **Live Database Hot-Swapping**: Connect to PostgreSQL, MySQL, or SQLite (SQL Server requires optional `pyodbc`) with SSRF guardrails and explicit `READ_WRITE`/`ADMIN` mode enforcement — zero implicit `:memory:` fallback for `REAL` writes.
+* 📜 **Tamper-Evident Audit Ledger**: Decisions, approvals, and verified executions are recorded in an append-only SHA-256 hash-chained ledger; on `REAL` writes, audit persistence failure transitions the transaction to `FAILED_OR_UNKNOWN` (`500 AUDIT_PERSISTENCE_FAILED`).
 * 🔮 **Obsidian Cyberpunk Interface**: A Next.js 16 / React 19 command console providing real-time telemetry streaming and 37 modular interactive consoles.
 
 ---
@@ -40,14 +40,14 @@ Full technical specifications, architectural baseline reports, API references, a
 
 | Document | Description |
 |:---|:---|
-| 🗂️ **[Documentation Hub & Index](./docs/README.md)** | Master navigational index for the entire 65+ document suite. |
-| 🏗️ **[System Architecture & Topology](./docs/architecture.md)** | Technical specification of the 12-stage loop, decoupled microservices, and storage layers. |
-| 🔌 **[API & WebSocket Reference](./docs/api_docs.md)** | Comprehensive catalog of all 37+ REST route modules and `/ws/sage` WebSocket protocol. |
-| 📖 **[Operator & Administrator User Manual](./docs/user_manual.md)** | Visual guide to the Obsidian Console, Live DB Tethering, and 37 interactive modal tools. |
-| 🚀 **[Production Deployment Guide](./docs/deployment_guide.md)** | Docker, Kubernetes, Nginx reverse proxy, and environment variable configuration catalog. |
+| 🗂️ **[Documentation Hub & Index](./docs/README.md)** | Master index separating **living current docs** from **frozen historical baseline reports**. |
+| 🏗️ **[System Architecture & Topology](./docs/architecture.md)** | Decoupled orchestration, two-DB fenced execution saga, and storage layers. |
+| 🔌 **[API & WebSocket Reference](./docs/api_docs.md)** | Auth revocation routes (`/api/v3/auth/*`), transaction approval/execution routes, and `/ws/sage` protocol. |
+| 🔒 **[Security Architecture](./docs/security-v3.md)** | Zero-trust JWT (`HS256`), persistent session revocation, RBAC/ABAC, SSRF guardrails, and worker fencing. |
+| 🚀 **[Deployment Guide](./docs/deployment_guide.md)** | Docker, PostgreSQL 16 auth revocation DB, `execution_fence_v3`, and fail-closed production env vars. |
 | 🛠️ **[Operations & Maintenance Guide](./docs/maintenance_guide.md)** | Runbook for SQLite WAL mode, audit ledger verification, DLQ recovery, and failover. |
-| 🔄 **[Release Changelog & History](./docs/changelog.md)** | Detailed release notes detailing evolution across V1.0, V2.0, and the V3.0 Enterprise Architecture. |
-| 🧪 **[Automated Test Reports](./docs/test_reports.md)** | CI-backed verification summary and reproducible GitHub Actions workflow links (supersedes historical static estimates). |
+| 🔄 **[Release Changelog & History](./docs/changelog.md)** | Historical evolution across V1.0, V2.0, and V3.0. |
+| 🧪 **[Automated Test Reports](./docs/test_reports.md)** | CI-backed verification results (Python 3.11 & 3.14, SQLite + PostgreSQL 16, 51 modules). |
 | ✅ **[Enterprise UAT Sign-Off Template](./docs/uat_signoff.md)** | **Unsigned template** awaiting independent staging validation and stakeholder sign-off (not production-approved). |
 
 ---
@@ -60,21 +60,21 @@ Full technical specifications, architectural baseline reports, API references, a
 * **Network & SSL Policy Enforcement**: Strict host and port allowlisting, automated SSL verification, and parameterized query execution with destructive query blocking (`DROP`, `DELETE`, `ALTER`, `TRUNCATE`).
 
 ### 🛡️ 2. The 10-Gate Deterministic Execution Gateway
-To guarantee physical safety in smart factories, generative AI is decoupled from physical execution. State modifications must successfully traverse **10 deterministic verification gates**:
-1. **Authentication & Identity**: Validates active session token and server-authoritative identity.
-2. **RBAC/ABAC Revalidation**: Deterministically evaluates caller clearance for `action.execute` or `transaction.execute`.
-3. **Scope & Tenant Match**: Validates target plant and workspace match caller boundaries.
-4. **State Machine Integrity**: Ensures action transition is strictly legal (`PENDING_APPROVAL` $\to$ `APPROVED`).
-5. **Cryptographic Staleness**: Recalculates SHA-256 payload hash to prevent in-flight parameter tampering.
-6. **Two-Person Rule**: Verifies approver identity is segregated from creator identity for critical actions.
-7. **Policy Revalidation**: Confirms live plant conditions have not breached hard operational limits while waiting.
-8. **Idempotency Detection**: Rejects duplicate execution attempts within TTL windows.
-9. **Concurrency Mutex**: Acquires session-scoped lock on target asset to eliminate race conditions.
-10. **Physical Write & Rollback Pre-Image**: Commits atomic write and logs an instant compensating rollback plan.
+To keep probabilistic AI decoupled from operational writes, state modifications must pass **10 sequential verification gates**:
+1. **Authentication & Identity**: Validates active JWT/session token against persistent server-side revocation state (`auth_session_service`).
+2. **RBAC/ABAC Revalidation**: Enforces explicit permissions (`action.execute`, `transaction.execute`, `transaction.rollback`); legacy role/clearance bypasses are removed, and `ADMINISTRATOR` is non-operational.
+3. **Scope & Tenant Match**: Enforces tenant, workspace, and non-wildcard `plant_id` boundaries.
+4. **State Machine Integrity**: Restricts execution to legal states (`APPROVED`/`READY` for actions; `READY` for approval-gated transactions).
+5. **Canonical Hash, Envelope & Expiry**: Verifies `bound_action_hash`, envelope-to-plan consistency, full safety-field plan hash, and TTL expiry (re-checked atomically inside `BEGIN IMMEDIATE` and again inside the operational DB write transaction).
+6. **Two-Person Approval Binding**: Requires distinct approver (`requested_by != approved_by`), non-empty `approval_reference`, and matching `approval_plan_hash`.
+7. **Policy Revalidation**: Re-evaluates deterministic policies immediately before writing.
+8. **Durable Scoped Idempotency**: Stores idempotency results in `execution_idempotency_v3` keyed by SHA-256 of `(tenant, workspace, user, session, action, transaction, params, dry_run, key)`.
+9. **Monotonic Worker Fencing**: Issues monotonic `fencing_token` leases in `transactions_v3` and validates `execution_fence_v3` (mandatory in production) inside the operational DB write/rollback transaction so paused stale workers cannot commit late writes.
+10. **Verified Write & Compensation**: Requires live authoritative precondition tables (`machines`, `production_lines`), schema uniqueness + exact single-row updates (`rowcount == 1`), `PRE_COMMIT` and `POST_COMMIT` `fetchmany(2)` strict read-back, durable before-images, and durable audit persistence.
 
-### 🔄 3. Two-Phase Commit & Instant Compensating Rollback
-* **ACID Transaction Plans**: Formulates structured two-phase commit plans capturing pre-image row values.
-* **Single-Click Rollback**: If post-execution telemetry detects sensor divergence or adverse reactions, operators can trigger an instant rollback to restore pre-mutation state.
+### 🔄 3. Coordinated Two-DB Execution Saga & Before-Image Compensation
+* **Honest Two-DB Boundary (No XA/2PC)**: `transactions_v3` (SQLite) and target operational databases are separate stores. Cross-DB safety relies on durable leases, monotonic `fencing_token` + `execution_fence_v3`, durable before-images, per-step recovery checkpoints (`RESTORED_VERIFIED`), and two-phase fenced stale-lease reconciliation (`reconcile_stale_transaction()`).
+* **Verified Compensating Rollback**: `UPDATE` and `INSERT` capture before-images and execute reverse-order SQL compensation with strict read-back verification, reporting honest outcomes (`ROLLED_BACK`, `PARTIALLY_RECOVERED`, `ROLLBACK_FAILED`). `DELETE` compensation and missing preimages fail closed (`DELETE_COMPENSATION_UNSUPPORTED`, `ROLLBACK_PREIMAGE_MISSING`).
 
 ### 🤖 4. LangGraph Multi-Agent Orchestration Network
 A directed cyclic graph coordinating specialized operational intelligence agents with state persistence via `sage_memory.sqlite`:
@@ -88,15 +88,16 @@ A directed cyclic graph coordinating specialized operational intelligence agents
 * **Evaluator Node**: Scores options against weighted multi-criteria matrices and structures the final execution proposal.
 * **Execution Node**: Governed by an `interrupt_before=["execution"]` gate requiring explicit Human-in-the-Loop authorization.
 
-### 🔒 5. Zero-Trust Security & Session Fail-Closed Architecture
-* **Strict Session Isolation**: Client headers (`X-Clearance-Level`, `X-Assigned-Plants`) are permanently ignored for privilege escalation.
-* **Cryptographic JWT Claims**: Server-authoritative JWT token claims (HS256/RS256) enforce tenant, workspace, and plant boundaries.
-* **Tamper-Evident Audit Ledger**: All operational decisions, approvals, and security alerts are recorded to an append-only, SHA-256 hash-chained ledger (`sage_audit_ledger.sqlite`).
+### 🔒 5. Zero-Trust Security & Persistent Session Revocation
+* **Strict Session Isolation**: Client headers (`X-Clearance-Level`, `X-Assigned-Plants`) are ignored for privilege escalation; no implicit `workspace_default` or `session_default` fallbacks.
+* **Cryptographic JWT Claims (`HS256`)**: Production accepts `HS256` only (`RS256`/JWKS deferred; `"none"` prohibited) with strict `exp`, `iss`, `aud`, `sub`, and `jti` checks.
+* **Persistent JWT/Session Revocation**: Server-side session and `jti` revocation (PostgreSQL 16 required in production via `SAGE_AUTH_REVOCATION_DB_URL`; SQLite dev-only), periodic WebSocket re-auth (`SAGE_WS_REAUTH_INTERVAL_SECONDS`), and fail-closed behavior on revocation-store outages.
+* **Tamper-Evident Audit Ledger**: Operational decisions, approvals, and security events are recorded in an append-only SHA-256 hash-chained ledger (`sage_audit_ledger.sqlite`).
 
-### 🔄 6. Continuous Verification & Closed-Loop Learning
-* **Continuous Verification Engine**: Reconciles post-execution sensor readings against predicted targets to detect physical divergence.
-* **Closed-Loop Outcome Evaluation**: Measures metric drift over defined observation windows, computes strategy efficacy scores, and automatically recalibrates AI confidence weights for future decisions.
-* **Guarded Autonomy (L0–L4)**: Parameter-bound autonomous execution allowing auto-approval of low-risk operational adjustments, backed by an instant emergency revocation kill-switch.
+### 🔄 6. Verification & Closed-Loop Learning (Opt-In)
+* **Continuous Verification Engine**: Compares post-execution records against expected outcomes to flag divergence.
+* **Closed-Loop Outcome Evaluation**: Disabled by default (`SAGE_CLOSED_LOOP_ENABLED=false`, `SAGE_OUTCOME_EVALUATION_ENABLED=false`) until explicit `tenant:workspace:plant` scopes are configured via `SAGE_CLOSED_LOOP_SUBSCRIPTION_SCOPES`.
+* **Supervised Autonomy Controls**: Autonomous/agent-initiated writes are disabled by default (`SAGE_AUTONOMOUS_EXECUTION_ENABLED=false`) and backed by kill-switch revocation.
 
 ### 🏭 7. 30+ Enterprise Domain Intelligence Subsystems
 * **Digital Twin Telemetry Mirror**: Real-time sensor state replication and historical trending.
@@ -165,7 +166,7 @@ The frontend is an **Obsidian Cyberpunk Command Center** engineered with Next.js
 * **Neural Flow Graph**: Interactive **React Flow** network of the 9-node agent topology with live glowing edges and active node telemetry.
 * **37 Interactive Modal Consoles**: Dedicated consoles for every domain subsystem (Blast Radius, Sensor Fusion, What-If Simulation, Autonomy Governance, Outcome Learning, Digital Twin, etc.).
 * **Framer Motion RBAC Toggle**: Instant switching between Operator and Manager modes with animated sliding highlights.
-* **Execution Feed**: Real-time terminal log feed featuring HITL Guardrail Intercept cards, single-click transaction rollback buttons, and multi-modal vision diagnostic results.
+* **Execution Feed**: Real-time terminal log feed featuring HITL Guardrail Intercept cards, verified rollback requests (supporting honest `ROLLED_BACK` / `PARTIALLY_RECOVERED` / `ROLLBACK_FAILED` outcomes), and multi-modal vision diagnostic results.
 
 ---
 

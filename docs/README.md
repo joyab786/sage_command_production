@@ -1,21 +1,29 @@
-# 📚 SageCommand V3 — Enterprise Documentation Suite
+# 📚 SageCommand V3 — Documentation Hub
 
-Welcome to the **SageCommand V3 Industrial Operations AI OS** documentation repository. This directory contains comprehensive technical specifications, operational manuals, API references, architectural baseline reports, and compliance documentation for SageCommand OS.
+> **Assurance Notice (December 2026):** SageCommand V3 is a **supervised MES-adjacent industrial operations orchestration prototype** — not autonomous OT/PLC/SCADA control and not production-certified.
+>
+> **Living vs. Historical Docs:** Only the **Current Living Docs** section below tracks the latest branch behavior (`fix/industrial-execution-safety`). All `v3-*-baseline-report.md` and prompt-numbered foundation docs are **frozen historical snapshots** from initial implementation (Sept–Oct 2026) and may reference superseded behaviors (e.g., old `HTTP 405` stubs, `session_default`, `RS256`, or clearance-level shortcuts).
 
 ---
 
 ## 🗂️ Documentation Directory Structure
 
-### 🏛️ Core Platform & System Documentation
-* **[Master Architecture Specification](./architecture.md)** — High-level architecture, 12-stage continuous operational loop, agent topology, and system boundaries.
-* **[V3 Target System Architecture Specification](./architecture-v3.md)** — Detailed technical specification of the decoupled V3 microservices and LangGraph orchestrator.
-* **[Comprehensive API & WebSocket Documentation](./api_docs.md)** — Exhaustive catalog of all 37+ REST route modules, payload schemas, query parameters, and real-time WebSocket protocol (`/ws/sage`).
-* **[Operator & Administrator User Manual](./user_manual.md)** — Step-by-step navigation manual for the Obsidian Command Center dashboard, interactive modals, and HITL authorization workflows.
-* **[Production Deployment & Infrastructure Guide](./deployment_guide.md)** — Cloud deployment (Docker, Kubernetes, Railway, Vercel), reverse proxy setup, environment variable configuration, and security settings.
-* **[Operations & Maintenance Troubleshooting Guide](./maintenance_guide.md)** — Runbook for SQLite database locks, WAL mode management, hash chain verification, event bus dead-letter recovery, and LLM failover.
-* **[Release Changelog](./changelog.md)** — Comprehensive version history tracking the evolution from V1.0 to V2.0, and the V3.0 Enterprise Architecture release.
-* **[System Test Reports & Quality Assurance](./test_reports.md)** — Verification results across the 45+ automated backend test suites, security test cases, and frontend build validations.
-* **[Enterprise UAT Sign-Off Certificate](./uat_signoff.md)** — Formal User Acceptance Testing sign-off template and verification matrix for stakeholder deployment.
+### ✅ Current Living Docs (Updated December 2026)
+* **[Repository Overview](../README.md)** — Scope, OT/ISA-95 boundary, 10-gate pipeline, quick start.
+* **[System Architecture](./architecture.md)** — Decoupled cognitive reasoning, two-DB fenced execution saga, and opt-in closed-loop pipeline.
+* **[Security Architecture](./security-v3.md)** — `HS256` JWT boot guards, persistent session/JWT revocation, RBAC/ABAC without clearance shortcuts, SSRF pinning, and monotonic worker fencing.
+* **[API & WebSocket Reference](./api_docs.md)** — `/api/v3/auth/*`, `/api/v3/transactions/*` (including `/approve`), and `/ws/sage`.
+* **[Execution Gateway Specification](./v3-execution-gateway.md)** — 10-gate pipeline, mandatory live preconditions, unique-key single-row updates, fencing (`execution_fence_v3`), and read-back verification.
+* **[Transaction & Rollback Specification](./transaction-rollback-v3.md)** — Two-DB coordinated saga, approval binding, before-image compensation, crash recovery, and unsupported `DELETE` fail-closed policy.
+* **[Deployment Guide](./deployment_guide.md)** — Environment variables (including auth revocation, simulator, autonomy, and runtime DDL defaults) and PostgreSQL 16 requirements.
+* **[CI Test Verification Report](./test_reports.md)** — Reproducible GitHub Actions results (Python 3.11.18 & 3.14.11, PostgreSQL 16 + SQLite, 51 modules).
+* **[Enterprise UAT Sign-Off Template](./uat_signoff.md)** — **Unsigned template** pending independent staging acceptance.
+
+### 🏛️ Supporting Reference & Historical Snapshots (Sept–Oct 2026 — Not Continuously Updated)
+* **[V3 Target System Architecture Specification](./architecture-v3.md)** — Historical target architecture design.
+* **[Operator & Administrator User Manual](./user_manual.md)** — Console UI overview.
+* **[Operations & Maintenance Troubleshooting Guide](./maintenance_guide.md)** — SQLite WAL, audit ledger, and DLQ runbook.
+* **[Release Changelog](./changelog.md)** — Historical V1.0–V3.0 changelog.
 
 ---
 
@@ -41,7 +49,7 @@ Welcome to the **SageCommand V3 Industrial Operations AI OS** documentation repo
 * **[Action API Specification](./action-api-v3.md)** — Structured operational action definitions, action registries, validator pipelines, and idempotency keys.
 * **[Execution Gateway Specification](./v3-execution-gateway.md)** — 10-Gate deterministic final write boundary enforcing cryptographic integrity, approvals, and physical writes.
 * **[Execution Gateway Baseline Report](./v3-execution-gateway-baseline-report.md)** — Multi-gate execution pipeline latency and concurrency validation.
-* **[Transaction Plan & Rollback Engine](./transaction-rollback-v3.md)** — ACID transaction plans, two-phase commit, compensating rollback actions, and cryptographic state hashing.
+* **[Transaction Plan & Rollback Engine](./transaction-rollback-v3.md)** — Two-DB coordinated saga, approval-bound transaction plans, before-image compensation, crash recovery, and fail-closed `DELETE` policy.
 * **[Transaction Rollback Baseline Report](./v3-transaction-rollback-baseline-report.md)** — Failure simulation and automated rollback benchmark results.
 
 ---
@@ -74,7 +82,7 @@ Welcome to the **SageCommand V3 Industrial Operations AI OS** documentation repo
 ### 🔄 Autonomous Execution & Closed-Loop Governance
 * **[Mission Architecture Foundation](./v3-mission-architecture.md)** — Autonomous multi-step mission decomposition, prerequisite validation, and execution tracking.
 * **[Continuous Verification Engine](./v3-continuous-verification-engine.md)** — Post-execution telemetry verification, sensor divergence detection, and reconciliation findings.
-* **[Autonomy Levels & Guarded Delegation](./v3-autonomy-governance-baseline-report.md)** — L0–L4 autonomy governance, auto-approval parameter thresholds, and emergency revocation.
+* **[Autonomy Levels & Guarded Delegation](./v3-autonomy-governance-baseline-report.md)** — Historical autonomy baseline; note autonomous writes are disabled by default (`SAGE_AUTONOMOUS_EXECUTION_ENABLED=false`).
 * **[Closed-Loop Learning Foundation](./v3-closed-loop-learning.md)** — Event-driven continuous learning loop connecting execution results back to operational intelligence.
 * **[Closed-Loop Outcome Evaluation](./v3-closed-loop-outcome-evaluation.md)** — Pre-execution vs. post-execution drift evaluation, strategy efficacy scoring, and confidence tuning.
 * **[Event-Driven Architecture & Event Bus](./v3-event-driven-architecture.md)** — In-memory & durable event bus, lease-based delivery, worker pool, and at-least-once delivery guarantees.

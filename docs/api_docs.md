@@ -1,9 +1,9 @@
 # 🔌 SageCommand V3 — Comprehensive API & WebSocket Reference
 
-> **API Version**: 3.0.0 (Enterprise Production)  
-> **Base URL**: `http://localhost:8000` (Dev) / `https://api.sagecommand.com` (Prod)  
-> **WebSocket URL**: `ws://localhost:8000/ws/sage` (Dev) / `wss://api.sagecommand.com/ws/sage` (Prod)  
-> **Authentication**: HTTP Bearer JWT or Server-Authoritative Dev Token  
+> **API Version**: 3.0.0 (Supervised MES-Adjacent Prototype)
+> **Base URL**: `http://localhost:8000` (Dev) / `<configured HTTPS origin>` (Prod)
+> **WebSocket URL**: `ws://localhost:8000/ws/sage` (Dev) / `<configured WSS origin>/ws/sage` (Prod)
+> **Authentication**: HTTP Bearer JWT (`HS256` only in production) or Dev Token (`SAGE_ENV=development`/`test` only)
 
 ---
 
@@ -22,13 +22,28 @@ Content-Type: application/json
 ```
 
 ### Authentication Invariants & Roles
-* **JWT Tokens**: Cryptographically signed using algorithms defined in `SAGE_JWT_ALGORITHMS` (HS256/RS256). In production, token claims (`sub`, `tenant_id`, `roles`, `clearance_level`, `assigned_plants`) are strictly server-authoritative.
-* **Session Isolation**: Sessions fail closed. A request with a missing session ID will be denied authorization on state-mutating endpoints.
-* **Standard Development Role Tokens**:
-  * `operator_token`: Clearance level 1; access to operational reads and low-risk scans.
-  * `manager_token`: Clearance level 2; permission for `action.execute`, `transaction.execute`, and HITL approvals.
-  * `admin_token`: Clearance level 3; full system administration and policy reconfiguration.
-  * `security_token`: Clearance level 3; audit ledger queries and DEFCON security administration.
+* **JWT Tokens**: Production permits `HS256` only (`RS256`/JWKS deferred; `"none"` prohibited) with strict verification of `exp`, `iss`, `aud`, `sub`, `jti`, and server-side session/revocation state. Client headers never override tenant, workspace, plant, or privilege claims on JWT identities.
+* **Session Isolation**: Sessions fail closed (missing session returns 400/401). No implicit `workspace_default` or `session_default` fallbacks.
+* **Explicit Permission Model**: Authorization checks explicit permissions (`action.execute`, `transaction.execute`, `transaction.approve`, `transaction.rollback`, `session.admin`, `user.suspend`, `user.manage`). **Legacy clearance-level administrative bypasses are permanently removed.** `ADMINISTRATOR` is strictly non-operational for action/transaction execution.
+* **Development-Only Mock Tokens**: Unreachable and rejected (`401`) when `SAGE_ENV=production`.
+
+### Persistent Auth & Revocation Endpoints (`/api/v3/auth`)
+* `POST /api/v3/auth/session/exchange` — Exchange verified external IdP JWT for server-authoritative session + cookies.
+* `POST /api/v3/auth/refresh` — Rotate opaque refresh token and issue short-lived access token.
+* `POST /api/v3/auth/logout` — Revoke caller's current session and access-token `jti`.
+* `GET /api/v3/auth/sessions` — List caller's own active sessions.
+* `POST /api/v3/auth/sessions/{session_id}/revoke` — Revoke own session or scoped session (`session.admin`).
+* `POST /api/v3/auth/users/{user_id}/suspend` — Suspend/revoke user account (`user.suspend`).
+* `POST /api/v3/auth/memberships/{membership_id}/revoke` — Revoke workspace membership (`user.manage`).
+
+### Transaction Lifecycle Endpoints (`/api/v3/transactions`)
+* `POST /api/v3/transactions/plan` — Create canonical `TransactionPlan` binding `bound_action_hash`.
+* `GET /api/v3/transactions` / `GET /api/v3/transactions/{transaction_id}` — Scoped list/read.
+* `POST /api/v3/transactions/{transaction_id}/validate` / `revalidate` — Drift and precondition validation.
+* `POST /api/v3/transactions/{transaction_id}/approve` — Human approval (`transaction.approve`, two-person rule, atomic `approval_plan_hash` binding).
+* `POST /api/v3/transactions/{transaction_id}/cancel` — Cancel unexecuted transaction.
+* `POST /api/v3/transactions/{transaction_id}/execute` — Execute via 10-gate Execution Gateway (returns honest `POSTCONDITION_VERIFIED` or fails closed with `400`/`403`/`404`/`409`/`424`/`500`/`503`).
+* `POST /api/v3/transactions/{transaction_id}/rollback` — Before-image compensating rollback (`ROLLED_BACK`, `PARTIALLY_RECOVERED`, or `ROLLBACK_FAILED`; `DELETE` compensation unsupported).
 
 ### Standard Response Envelope & Error Codes
 * `200 OK` / `201 Created`: Successful query or entity creation.

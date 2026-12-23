@@ -1,23 +1,23 @@
 # 🧠 SageCommand V3 — System Architecture & Technical Topology
 
-> **System**: SageCommand V3 Enterprise Autonomous & Operational Intelligence OS  
-> **Status**: Production Release (V3.0)  
-> **Target Audience**: System Architects, Lead Engineers, DevSecOps, and Operations Leadership  
+> **System**: SageCommand V3 (Supervised MES-Adjacent Industrial Operations Orchestration Prototype)
+> **Status (December 2026)**: Pre-production prototype — **not** autonomous OT/PLC/SCADA control and **not** production-certified.
+> **Target Audience**: System Architects, Lead Engineers, DevSecOps, and Operations Leadership
 
 ---
 
 ## 📌 1. Executive Summary & V3 Architectural Paradigm
 
-**SageCommand OS V3** is an enterprise-grade AI Operating System engineered for industrial automation, high-throughput supply chain networks, and smart factory floor operations. 
+**SageCommand OS V3** is a **supervised MES-adjacent operations orchestration prototype** for inventory, supplier, maintenance-scheduling, production-plan, and incident workflows backed by relational business databases. **It does not implement native PLC/SCADA/OPC UA/Modbus/MQTT equipment control**; physical safety interlocks must remain on dedicated industrial controllers.
 
-While legacy AI agents operate as unconstrained chat interfaces with direct tool access, SageCommand V3 enforces a **strict decoupling of probabilistic AI reasoning from deterministic execution and governance**. The system ensures that while generative AI models (Groq Llama 3.3 70B, Google Gemini 2.0 Flash) synthesize operational insights, predict risks, and formulate complex recovery strategies, **no database write, machine command, or financial transaction can ever occur without traversing deterministic security guardrails, policy verification engines, and cryptographic audit ledgers.**
+SageCommand V3 enforces a **strict decoupling of probabilistic AI reasoning from deterministic execution and governance**: while generative AI models synthesize insights and propose structured actions, **no database write can occur without traversing the 10-gate Execution Gateway, policy checks, approvals, and audit logging.**
 
 ### Key Architectural Invariants
-1. **Deterministic Final Write Boundary**: Every state modification passes through a 10-gate `Execution Gateway` validating cryptographic hashes, two-person rules, and idempotency.
-2. **Fail-Closed Zero-Trust Security**: Authentication, session scopes, and tenant boundaries fail closed; client headers can never escalate privileges.
-3. **Multi-Database Domain Isolation**: Domain services operate on dedicated, write-ahead-logged (WAL) SQLite databases to eliminate lock contention.
-4. **Guarded Autonomy (L0–L4)**: System actions operate under parameterized autonomy levels with real-time kill-switches and manual intervention overrides.
-5. **Continuous Closed-Loop Learning**: Execution outcomes are systematically monitored by a Continuous Verification Engine and evaluated by an Outcome Learning service to recalibrate future decision confidence.
+1. **Deterministic Final Write Boundary**: Every state modification passes through the 10-gate `Execution Gateway` enforcing canonical hashes, envelope-to-plan equality, expiry re-checks, live preconditions, unique-key single-row updates, and idempotency.
+2. **Fail-Closed Zero-Trust Security**: Persistent JWT/session revocation (`SAGE_AUTH_REVOCATION_DB_URL`), explicit RBAC permissions (zero clearance-level bypasses), mandatory tenant/workspace/plant scoping, and fail-closed outage handling.
+3. **Coordinated Two-DB Fenced Saga (No XA/2PC Claim)**: `transactions_v3` (SQLite) and target operational databases are separate stores. Safety uses monotonic `fencing_token` leases, operational `execution_fence_v3` barriers (mandatory in production), durable before-images, per-step checkpoints, and `reconcile_stale_transaction()`.
+4. **Supervised Execution by Default**: Autonomous/agent-initiated writes (`SAGE_AUTONOMOUS_EXECUTION_ENABLED=false`) and the factory simulator (`SAGE_SIMULATOR_ENABLED=false`, blocked in production) are off by default.
+5. **Opt-In Verification & Outcome Learning**: Closed-loop event triggering and outcome evaluation default to `false` until explicit `tenant:workspace:plant` scopes are configured.
 
 ---
 
@@ -72,7 +72,7 @@ While legacy AI agents operate as unconstrained chat interfaces with direct tool
 │                                       10-GATE DETERMINISTIC EXECUTION GATEWAY                                          │
 │  Gate 1: Auth & Identity  │ Gate 2: RBAC/ABAC Revalidation │ Gate 3: Scope Match │ Gate 4: State Machine (PENDING)    │
 │  Gate 5: SHA-256 Staleness│ Gate 6: HITL Two-Person Rule   │ Gate 7: Policy Check│ Gate 8: Idempotency Key De-dup      │
-│  Gate 9: Concurrency Lock │ Gate 10: Physical Transaction Execution (Two-Phase Commit & Compensating Rollback Plan)    │
+│  Gate 9: Fenced Lease     │ Gate 10: Parameterized Write, Unique-Key Check, Read-Back & Before-Image Compensation    │
 └──────────────────────┬─────────────────────────────────────────────────────────────────────┬───────────────────────────┘
                        │                                                                     │
                        ▼                                                                     ▼
@@ -126,7 +126,7 @@ graph LR
 7. **OPTIMIZE (`optimization_service`, `strategy_worker`)**: Solves multi-objective optimization problems (cost vs. uptime vs. carbon emissions) using constraint satisfaction solvers.
 8. **GOVERN (`policy_engine`, `rbac`, `guardrails`)**: Validates potential actions against enterprise business rules, environmental caps, and user permission boundaries.
 9. **APPROVE (`autonomy_service`, HITL Intercept)**: If action exceeds autonomy thresholds (or requires L0/L1 human authorization), execution pauses for cryptographic two-person authorization.
-10. **EXECUTE (`execution_gateway`, `transaction_service`)**: Executes ACID transactions against target databases through session-isolated database gateways, capturing pre-image rollback snapshots.
+10. **EXECUTE (`execution_gateway`, `transaction_service`)**: Executes single-row parameterized writes across a two-DB fenced saga (`transactions_v3` + operational DB with `execution_fence_v3`), verifying live preconditions, exact `rowcount == 1`, pre/post-commit read-back, before-images, and durable audit logging.
 11. **VERIFY (`continuous_verification_engine`)**: Evaluates post-execution telemetry against expected outcome assertions to confirm physical convergence.
 12. **LEARN (`outcome_evaluation`, `organizational_memory`)**: Measures outcome drift, scores decision efficacy, recalibrates model confidence, and stores episodic lessons in organizational memory.
 

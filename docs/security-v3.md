@@ -1,7 +1,9 @@
 # SageCommand V3 — Production Security Hardening Architecture
 
+> **Status (December 2026):** Documents the current security model on `fix/industrial-execution-safety` for this **supervised MES-adjacent operations orchestration prototype**. It does not certify OT/PLC safety or production readiness; see [docs/uat_signoff.md](./uat_signoff.md) and [docs/test_reports.md](./test_reports.md).
+
 ## 1. Overview
-SageCommand V3 introduces a comprehensive, enterprise-grade production security architecture designed specifically for AI-driven industrial operations. This architecture hardens REST endpoints, WebSocket nervous system connections, database engines, LLM interaction boundaries, and audit logging pipelines.
+SageCommand V3 enforces fail-closed security controls across REST endpoints, WebSocket connections, database adapters, authentication sessions, and the Execution Gateway.
 
 ---
 
@@ -14,6 +16,11 @@ Centralized security settings driven by environment variables with secure produc
 - `SAGE_AUTH_PROVIDER`: Pluggable authentication provider selection (`development` vs `jwt`). In production, only `jwt` is permitted; `DevAuthenticationProvider` and dev mock tokens are completely disabled.
 - `SAGE_JWT_ALGORITHMS`: Restricted to `HS256` in production (RS256 removed until JWKS implemented; `"none"` algorithm is strictly prohibited).
 - `SAGE_AUTH_SESSION_CLAIM`: Configurable JWT session claim (default `"session_id"`). When omitted, falls back to OIDC standard `"sid"`. Headers never override or inject session context for JWT identities.
+- `SAGE_AUTH_REVOCATION_DB_URL`: Persistent session/JWT revocation database URL (**PostgreSQL required in production**; empty default in production fails boot; SQLite dev default `sqlite:///sage_auth_revocation.sqlite`).
+- `SAGE_AUTH_CLUSTER_MODE`, `SAGE_AUTH_DB_TIMEOUT_MS`, `SAGE_AUTH_CACHE_TTL_SECONDS` (default `0`), `SAGE_JWT_MAX_TTL_SECONDS` (default `900`), `SAGE_JWT_LEEWAY_SECONDS` (default `30`), `SAGE_WS_REAUTH_INTERVAL_SECONDS` (default `15`).
+- `SAGE_SIMULATOR_ENABLED` (default `false`; blocked in production even if set to `true`).
+- `SAGE_AUTONOMOUS_EXECUTION_ENABLED` (default `false`; agent-initiated/autonomous writes fail closed with `403 AUTONOMOUS_EXECUTION_DISABLED`).
+- `SAGE_ALLOW_RUNTIME_SCHEMA_DDL` (default `false` in production; missing target table returns `424 TARGET_SCHEMA_MISSING`).
 - `SAGE_ALLOWED_ORIGINS`: Strict list of CORS allowed origins (replaces wildcards).
 - `SAGE_MAX_REQUEST_SIZE`: Hard ceiling for HTTP and WS request payloads (default 10 MB).
 - `SAGE_RATE_LIMIT`: Request quota ceiling per window (default 60 req/min).
@@ -39,8 +46,16 @@ Centralized security settings driven by environment variables with secure produc
 - **Policy Evaluation & Simulation (`/api/v3/policies/evaluate`, `/simulate`)**: Rejects requests lacking session with HTTP 401 `MISSING_SESSION`. Never falls back to `"session_default"`.
 - **Database Connection Management (`/api/v3/database/connections`)**:
   - `list_connections`: Missing session returns HTTP 400 `MISSING_SESSION` (does not return an empty 200).
-  - `revoke_connection`: Requires active session and restricts revocation to the caller's session within tenant. Cross-session revocation by non-admin callers returns HTTP 403 `AUTHORIZATION_DENIED`. Administrators with clearance level 3 can execute audited admin overrides (`ADMIN_DATABASE_CONNECTION_REVOKED`).
+  - `revoke_connection`: Requires active session and explicit RBAC permission; **legacy clearance-level administrative bypasses are permanently removed**. Cross-session revocation without explicit permission returns HTTP 403 `AUTHORIZATION_DENIED`.
   - All database endpoints (`get`, `health`, `schema`, `sample`, `disconnect`, `revoke`, `list`) fail closed with HTTP 400/401/403/404 and strictly zero 500s.
+- **Persistent JWT & Session Revocation (`backend/services/auth_session_service.py`, `backend/api/auth_routes.py`)**:
+  - Every authenticated REST request and periodic WebSocket check (`SAGE_WS_REAUTH_INTERVAL_SECONDS`) validates server-side session state and `jti` revocation.
+  - Revocation-store outages fail closed (`503`). No raw JWTs are persisted.
+- **Execution Gateway Isolation & Fencing (`backend/services/execution_gateway.py`, `backend/services/transaction_repository.py`)**:
+  - Mandatory tenant, workspace, and non-wildcard `plant_id` checks on plant-scoped tables.
+  - Mandatory live `machines` / `production_lines` preconditions (missing/unreadable/ambiguous tables fail closed).
+  - Schema uniqueness check (`NON_UNIQUE_TARGET_KEY`), `fetchmany(2)` read-back, and `rowcount == 1` enforcement on every single-target `UPDATE`.
+  - Monotonic `fencing_token` in `transactions_v3` plus `execution_fence_v3` inside the operational DB (mandatory in production: missing table returns `424 FENCING_TABLE_MISSING`).
 
 ### 2.5 Credential Redaction (`backend/governance/redaction.py`)
 - **`sanitize_connection_string`**: Uses regex substitution to replace plain passwords in database connection URIs (`postgresql://user:[REDACTED]@host:5432/db`) and key-value strings (`password=[REDACTED]`).
@@ -103,9 +118,5 @@ Centralized security settings driven by environment variables with secure produc
 ---
 
 ## 3. Verification & Compliance
-All security modules are validated by the automated test suites:
-- `backend/test_v3_security.py` (42 tests)
-- `backend/test_v3_session_fail_closed.py` (35 tests)
-- `backend/test_v3_ssrf_guardrails.py` (12 tests, 36 subtests)
-- Full backend suite: 2,585 passed tests.
+Latest CI verification on `fix/industrial-execution-safety` (`8859d84`): see [docs/test_reports.md](./test_reports.md) (GitHub Actions run `51360435061`: `2,813` full-backend JUnit testcases across `51` modules on Python 3.11.18 and 3.14.11, including PostgreSQL 16 service tests for auth revocation and `38` industrial execution safety JUnit testcases, 0 fail/error/skip).
 
