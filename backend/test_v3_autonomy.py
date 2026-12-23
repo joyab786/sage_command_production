@@ -3768,13 +3768,49 @@ class TestV3Prompt38ESessionWorkspaceAndErrorDisclosure(unittest.TestCase):
                 self.assertNotIn("session_default", res)
                 mock_eval.assert_not_called()
 
+    @staticmethod
+    def _seed_legacy_corrupt_action(action):
+        """Inserts a legacy/corrupt action row directly into SQLite, bypassing ActionStore.save() validation."""
+        import json as _json
+        conn = action_store._get_tx_connection()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO actions_v3 (
+                    action_id, tenant_id, workspace_id, session_id,
+                    action_type, status, system_risk_level, data_mode,
+                    mission_id, incident_id, idempotency_key, created_at,
+                    payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    action.action_id,
+                    action.tenant_id,
+                    action.workspace_id if action.workspace_id is not None else "",
+                    action.session_id or "",
+                    action.action_type.value,
+                    action.status.value,
+                    action.system_risk_level.value,
+                    action.data_mode,
+                    action.mission_id,
+                    action.incident_id,
+                    action.idempotency_key,
+                    action.created_at,
+                    _json.dumps(action.model_dump()),
+                ),
+            )
+            conn.execute("COMMIT")
+        finally:
+            action_store._close_connection(conn)
+
     # 3. Missing action workspace is rejected by preview_action_impact
     def test_missing_action_workspace_rejected_by_preview(self):
         """preview_action_impact rejects stored actions that lack a workspace (None)."""
         act_id = f"act_missing_ws_prev_{uuid.uuid4().hex[:6]}"
         action = self._create_stored_action(act_id)
         action.workspace_id = None
-        action_store.save(action)
+        self._seed_legacy_corrupt_action(action)
 
         identity = self._create_identity()
         subject_id = f"agent_38e_{uuid.uuid4().hex[:6]}"
@@ -3790,7 +3826,7 @@ class TestV3Prompt38ESessionWorkspaceAndErrorDisclosure(unittest.TestCase):
         act_id = f"act_empty_ws_prev_{uuid.uuid4().hex[:6]}"
         action = self._create_stored_action(act_id)
         action.workspace_id = "   "
-        action_store.save(action)
+        self._seed_legacy_corrupt_action(action)
 
         identity = self._create_identity()
         subject_id = f"agent_38e_{uuid.uuid4().hex[:6]}"
@@ -3806,7 +3842,7 @@ class TestV3Prompt38ESessionWorkspaceAndErrorDisclosure(unittest.TestCase):
         act_id = f"act_missing_ws_pol_{uuid.uuid4().hex[:6]}"
         action = self._create_stored_action(act_id)
         action.workspace_id = None
-        action_store.save(action)
+        self._seed_legacy_corrupt_action(action)
 
         identity = self._create_identity()
         subject_id = f"agent_38e_{uuid.uuid4().hex[:6]}"
@@ -3822,7 +3858,7 @@ class TestV3Prompt38ESessionWorkspaceAndErrorDisclosure(unittest.TestCase):
         act_id = f"act_empty_ws_pol_{uuid.uuid4().hex[:6]}"
         action = self._create_stored_action(act_id)
         action.workspace_id = ""
-        action_store.save(action)
+        self._seed_legacy_corrupt_action(action)
 
         identity = self._create_identity()
         subject_id = f"agent_38e_{uuid.uuid4().hex[:6]}"

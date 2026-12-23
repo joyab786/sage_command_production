@@ -1373,10 +1373,10 @@ class TestBatch1SecurityClosure(unittest.TestCase):
             id_pending = Identity(user_id="u_pend", tenant_id="tenant_A", workspace_id="ws_A", roles=["PLANT_MANAGER"], assigned_plants=["plant_1"], status="PENDING")
 
             # Authorized ingest succeeds for each entity in its own scope
-            ok1, _, t1 = dt_svc.ingest_state("tenant_A", "m_wa_p1", [{"property_name": "temp", "value": 70}], workspace_id="ws_A", identity=id_wa_p1)
-            ok2, _, t2 = dt_svc.ingest_state("tenant_A", "m_wa_p2", [{"property_name": "temp", "value": 90}], workspace_id="ws_A", identity=id_wa_p2)
-            ok3, _, _ = dt_svc.ingest_state("tenant_A", "m_wb_p1", [{"property_name": "temp", "value": 55}], workspace_id="ws_B", identity=id_wb_p1)
-            ok4, _, _ = dt_svc.ingest_state("tenant_B", "m_tb_p1", [{"property_name": "temp", "value": 44}], workspace_id="ws_B", identity=id_tb_p1)
+            ok1, _, t1 = dt_svc.ingest_state("tenant_A", "m_wa_p1", [{"property_name": "temp", "value": 70, "value_type": "INTEGER"}], workspace_id="ws_A", identity=id_wa_p1)
+            ok2, _, t2 = dt_svc.ingest_state("tenant_A", "m_wa_p2", [{"property_name": "temp", "value": 90, "value_type": "INTEGER"}], workspace_id="ws_A", identity=id_wa_p2)
+            ok3, _, _ = dt_svc.ingest_state("tenant_A", "m_wb_p1", [{"property_name": "temp", "value": 55, "value_type": "INTEGER"}], workspace_id="ws_B", identity=id_wb_p1)
+            ok4, _, _ = dt_svc.ingest_state("tenant_B", "m_tb_p1", [{"property_name": "temp", "value": 44, "value_type": "INTEGER"}], workspace_id="ws_B", identity=id_tb_p1)
             self.assertTrue(ok1 and ok2 and ok3 and ok4)
 
             snap_wa_p1 = dt_svc.create_snapshot("tenant_A", workspace_id="ws_A", identity=id_wa_p1)

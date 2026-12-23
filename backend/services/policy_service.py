@@ -522,9 +522,12 @@ class PolicyStore:
                     conn.execute("ROLLBACK")
                 except Exception:
                     pass
-                raise PermissionError(
-                    f"Concurrent ownership conflict while saving policy '{policy.policy_id}:{policy.policy_version}'."
-                ) from exc
+                err_msg = str(exc)
+                if "UNIQUE constraint failed" in err_msg or "PRIMARY KEY constraint failed" in err_msg:
+                    raise PermissionError(
+                        f"Concurrent ownership conflict while saving policy '{policy.policy_id}:{policy.policy_version}'."
+                    ) from exc
+                raise
             except Exception:
                 try:
                     conn.execute("ROLLBACK")
