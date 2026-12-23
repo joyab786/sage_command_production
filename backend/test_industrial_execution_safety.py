@@ -35,14 +35,14 @@ from sqlalchemy import create_engine
 try:
     import core.config as config_mod
     from core.auth import Identity
-    from data.database_context import AccessMode, ConnectionStatus, DBConnectionRequest
+    from data.database_context import AccessMode, ConnectionStatus
     from data.schemas.action_contract import (
         Action, ActionReason, ActionStatus, ActionTarget, ActionType, CostEstimate, ResourceType, RiskLevel
     )
     from data.schemas.execution_contract import ExecutionRequest, ExecutionStatus, RollbackRequest
     from data.schemas.transaction_contract import TransactionStatus
     from gateway.db_adapters import SQLServerAdapter
-    from gateway.db_gateway import DatabaseConnectionGateway
+    from gateway.db_gateway import DatabaseConnectionGateway, DBConnectionRequest
     from server import app
     from services import simulator as sim_mod
     import simulate_factory as sim_cli_mod
@@ -63,14 +63,14 @@ try:
 except ModuleNotFoundError:
     from backend.core import config as config_mod
     from backend.core.auth import Identity
-    from backend.data.database_context import AccessMode, ConnectionStatus, DBConnectionRequest
+    from backend.data.database_context import AccessMode, ConnectionStatus
     from backend.data.schemas.action_contract import (
         Action, ActionReason, ActionStatus, ActionTarget, ActionType, CostEstimate, ResourceType, RiskLevel
     )
     from backend.data.schemas.execution_contract import ExecutionRequest, ExecutionStatus, RollbackRequest
     from backend.data.schemas.transaction_contract import TransactionStatus
     from backend.gateway.db_adapters import SQLServerAdapter
-    from backend.gateway.db_gateway import DatabaseConnectionGateway
+    from backend.gateway.db_gateway import DatabaseConnectionGateway, DBConnectionRequest
     from backend.server import app
     from backend.services import simulator as sim_mod
     from backend import simulate_factory as sim_cli_mod
@@ -131,7 +131,7 @@ class TestIndustrialExecutionSafety(unittest.TestCase):
         self.ledger = AuditLedgerService(repository=SQLiteAuditLedgerRepository(db_path=self.ledger_db))
         self.conn_reg = ConnectionRegistry()
         self.conn_mgr = DatabaseConnectionManager(registry=self.conn_reg)
-        self.db_gw = DatabaseConnectionGateway(manager=self.conn_mgr, registry=self.conn_reg)
+        self.db_gw = DatabaseConnectionGateway(manager=self.conn_mgr)
         self.tx_svc = TransactionService(
             repository=self.tx_repo,
             planner=TransactionPlanner(store=self.act_store),
