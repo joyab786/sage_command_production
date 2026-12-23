@@ -1430,15 +1430,27 @@ def test_api_analyze_plant_boundary_violation_403(test_client):
 def test_api_get_by_id_success(test_client):
     """GET /{simulation_id} retrieves simulation result."""
     with patch("services.authorization_service.authorization_service.evaluate", return_value=_allow_decision("what_if_simulation.read")):
-        req = _sample_request(tenant_id="tenant_default")
-        saved = what_if_simulation_service.analyze(req)
-
-        resp = test_client.get(
-            f"/api/v3/what-if-simulation/{saved.simulation_id}",
-            headers={"Authorization": "Bearer dev_token", "X-Tenant-ID": "tenant_default"},
+        from core.auth import get_current_identity
+        server.app.dependency_overrides[get_current_identity] = lambda: Identity(
+            user_id="sim_analyst",
+            tenant_id="tenant_default",
+            workspace_id="workspace_default",
+            roles=["ANALYST"],
+            assigned_plants=["PLANT-01"],
+            status="ACTIVE",
         )
-        assert resp.status_code == 200
-        assert resp.json()["simulation_id"] == saved.simulation_id
+        try:
+            req = _sample_request(tenant_id="tenant_default")
+            saved = what_if_simulation_service.analyze(req)
+
+            resp = test_client.get(
+                f"/api/v3/what-if-simulation/{saved.simulation_id}",
+                headers={"Authorization": "Bearer dev_token", "X-Tenant-ID": "tenant_default"},
+            )
+            assert resp.status_code == 200
+            assert resp.json()["simulation_id"] == saved.simulation_id
+        finally:
+            server.app.dependency_overrides.pop(get_current_identity, None)
 
 
 def test_api_get_by_id_not_found_404(test_client):
@@ -1466,31 +1478,55 @@ def test_api_list_simulations(test_client):
 def test_api_get_impact(test_client):
     """GET /{simulation_id}/impact returns downstream impacts."""
     with patch("services.authorization_service.authorization_service.evaluate", return_value=_allow_decision("what_if_simulation.read")):
-        v = _sample_variable(val=25.0)
-        req = _sample_request(tenant_id="tenant_default", variables=[v])
-        saved = what_if_simulation_service.analyze(req)
-
-        resp = test_client.get(
-            f"/api/v3/what-if-simulation/{saved.simulation_id}/impact",
-            headers={"Authorization": "Bearer dev_token", "X-Tenant-ID": "tenant_default"},
+        from core.auth import get_current_identity
+        server.app.dependency_overrides[get_current_identity] = lambda: Identity(
+            user_id="sim_analyst",
+            tenant_id="tenant_default",
+            workspace_id="workspace_default",
+            roles=["ANALYST"],
+            assigned_plants=["PLANT-01"],
+            status="ACTIVE",
         )
-        assert resp.status_code == 200
-        assert "impacts" in resp.json()
+        try:
+            v = _sample_variable(val=25.0)
+            req = _sample_request(tenant_id="tenant_default", variables=[v])
+            saved = what_if_simulation_service.analyze(req)
+
+            resp = test_client.get(
+                f"/api/v3/what-if-simulation/{saved.simulation_id}/impact",
+                headers={"Authorization": "Bearer dev_token", "X-Tenant-ID": "tenant_default"},
+            )
+            assert resp.status_code == 200
+            assert "impacts" in resp.json()
+        finally:
+            server.app.dependency_overrides.pop(get_current_identity, None)
 
 
 def test_api_get_evidence(test_client):
     """GET /{simulation_id}/evidence returns evidence chain."""
     with patch("services.authorization_service.authorization_service.evaluate", return_value=_allow_decision("what_if_simulation.read")):
-        req = _sample_request(tenant_id="tenant_default")
-        saved = what_if_simulation_service.analyze(req)
-
-        resp = test_client.get(
-            f"/api/v3/what-if-simulation/{saved.simulation_id}/evidence",
-            headers={"Authorization": "Bearer dev_token", "X-Tenant-ID": "tenant_default"},
+        from core.auth import get_current_identity
+        server.app.dependency_overrides[get_current_identity] = lambda: Identity(
+            user_id="sim_analyst",
+            tenant_id="tenant_default",
+            workspace_id="workspace_default",
+            roles=["ANALYST"],
+            assigned_plants=["PLANT-01"],
+            status="ACTIVE",
         )
-        assert resp.status_code == 200
-        assert "evidence" in resp.json()
-        assert len(resp.json()["evidence"]) > 0
+        try:
+            req = _sample_request(tenant_id="tenant_default")
+            saved = what_if_simulation_service.analyze(req)
+
+            resp = test_client.get(
+                f"/api/v3/what-if-simulation/{saved.simulation_id}/evidence",
+                headers={"Authorization": "Bearer dev_token", "X-Tenant-ID": "tenant_default"},
+            )
+            assert resp.status_code == 200
+            assert "evidence" in resp.json()
+            assert len(resp.json()["evidence"]) > 0
+        finally:
+            server.app.dependency_overrides.pop(get_current_identity, None)
 
 
 def test_api_missing_auth_header_401(test_client):

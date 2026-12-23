@@ -1,0 +1,165 @@
+name: Auth Revocation & Full Backend Suite (SQLite + PostgreSQL 16)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/auth-revocation
+      - fix/industrial-execution-safety
+
+permissions:
+  contents: read
+
+jobs:
+  auth-revocation-full:
+    name: Auth Revocation + Full Suite (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.14"]
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: sage_auth_ci
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d sage_auth_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      SAGE_ENV: test
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+      TEST_POSTGRES_AUTH_URL: "postgresql+psycopg2://postgres@127.0.0.1:5432/sage_auth_ci"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          allow-prereleases: false
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc libpq-dev
+
+      - name: Install declared backend and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-cache-dir -r backend/requirements.txt -r backend/requirements-dev.txt
+
+      - name: Record runtime and dependency versions
+        run: |
+          mkdir -p artifacts/py-${{ matrix.python-version }}
+          python --version | tee artifacts/py-${{ matrix.python-version }}/python-version.txt
+          pip freeze | tee artifacts/py-${{ matrix.python-version }}/pip-freeze.txt
+
+      - name: Run P1 AuthSessionRepository tests (SQLite + PostgreSQL 16)
+        id: p1_repo
+        env:
+          PYTHONPATH: "${{ github.workspace }}"
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=long \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-auth-p1.xml \
+            backend/test_auth_session_repository.py \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/auth-p1.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Run P2-P6 Auth Revocation E2E tests (SQLite + PostgreSQL 16)
+        id: e2e_auth
+        env:
+          PYTHONPATH: "${{ github.workspace }}"
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=long \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-auth-e2e.xml \
+            backend/test_auth_revocation_e2e.py \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/auth-e2e.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Run Batch 1 required 6 suites
+        id: required_6
+        env:
+          PYTHONPATH: "${{ github.workspace }}"
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=short \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-required-6.xml \
+            backend/test_v3_batch1_identity_authz.py \
+            backend/test_v3_session_fail_closed.py \
+            backend/test_v3_production_mode_matrix.py \
+            backend/test_v3_authorization.py \
+            backend/test_v3_policy_engine.py \
+            backend/test_v3_digital_twin.py \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/required-6.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Run Industrial Execution Safety regression suite
+        id: exec_safety
+        env:
+          PYTHONPATH: "${{ github.workspace }}"
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=long \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-industrial-safety.xml \
+            backend/test_industrial_execution_safety.py \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/industrial-safety.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Run full backend suite (51 test files)
+        id: full_suite
+        env:
+          PYTHONPATH: "${{ github.workspace }}"
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=short \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-full-backend.xml \
+            backend/ \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/full-backend.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: auth-revocation-py-${{ matrix.python-version }}
+          path: artifacts/py-${{ matrix.python-version }}/
+          retention-days: 30
+
+      - name: Enforce pass status
+        run: |
+          echo "P1 repo exit:     ${{ steps.p1_repo.outputs.exit_code }}"
+          echo "E2E auth exit:    ${{ steps.e2e_auth.outputs.exit_code }}"
+          echo "Required 6 exit:  ${{ steps.required_6.outputs.exit_code }}"
+          echo "Exec safety exit: ${{ steps.exec_safety.outputs.exit_code }}"
+          echo "Full suite exit:  ${{ steps.full_suite.outputs.exit_code }}"
+          if [ "${{ steps.p1_repo.outputs.exit_code }}" != "0" ] || \
+             [ "${{ steps.e2e_auth.outputs.exit_code }}" != "0" ] || \
+             [ "${{ steps.required_6.outputs.exit_code }}" != "0" ] || \
+             [ "${{ steps.exec_safety.outputs.exit_code }}" != "0" ] || \
+             [ "${{ steps.full_suite.outputs.exit_code }}" != "0" ]; then
+            exit 1
+          fi

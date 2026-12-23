@@ -17,7 +17,7 @@ class MockDigitalTwinService:
     def __init__(self):
         self.mock_twins = {}
         
-    def get_twin_entity(self, tenant_id: str, entity_id: str):
+    def get_twin_entity(self, tenant_id: str, entity_id: str, workspace_id: str = "", identity=None):
         class MockTwin:
             def __init__(self, tenant, ent, val, conf="HIGH"):
                 self.current_state = type("State", (), {

@@ -1,16 +1,28 @@
 # backend/api/websocket.py
 import json
 import asyncio
+import time
+import uuid
+from datetime import datetime, timezone
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from langchain_core.messages import HumanMessage
 
 try:
-    from core.config import SAGE_AUTH_ENABLED, IS_PRODUCTION, SAGE_MAX_REQUEST_SIZE, DEFAULT_DB_PATH
+    from core import auth as auth_mod
+    from core.config import (
+        SAGE_AUTH_ENABLED,
+        IS_PRODUCTION,
+        SAGE_MAX_REQUEST_SIZE,
+        DEFAULT_DB_PATH,
+        SAGE_WS_REAUTH_INTERVAL_SECONDS,
+    )
     from core.auth import get_auth_provider, Identity
+    from data.schemas.auth_session_contract import AuthStoreUnavailableError
     from governance.audit import log_security_event
     from governance.redaction import sanitize_log_message
     from graph.builder import sage_app
     from governance.rbac import is_high_risk_action
+    from services.auth_session_service import ACCESS_COOKIE_NAME, auth_session_service
     from services.connection_manager import db_manager
     from services.execution_gateway import execution_gateway
     from data.schemas.execution_contract import ExecutionRequest
@@ -18,12 +30,21 @@ try:
     from data.schemas.action_contract import ActionStatus
     from tools.verification_tools import active_verification_identity
 except (ImportError, ModuleNotFoundError):
-    from backend.core.config import SAGE_AUTH_ENABLED, IS_PRODUCTION, SAGE_MAX_REQUEST_SIZE, DEFAULT_DB_PATH
+    from backend.core import auth as auth_mod
+    from backend.core.config import (
+        SAGE_AUTH_ENABLED,
+        IS_PRODUCTION,
+        SAGE_MAX_REQUEST_SIZE,
+        DEFAULT_DB_PATH,
+        SAGE_WS_REAUTH_INTERVAL_SECONDS,
+    )
     from backend.core.auth import get_auth_provider, Identity
+    from backend.data.schemas.auth_session_contract import AuthStoreUnavailableError
     from backend.governance.audit import log_security_event
     from backend.governance.redaction import sanitize_log_message
     from backend.graph.builder import sage_app
     from backend.governance.rbac import is_high_risk_action
+    from backend.services.auth_session_service import ACCESS_COOKIE_NAME, auth_session_service
     from backend.services.connection_manager import db_manager
     from backend.services.execution_gateway import execution_gateway
     from backend.data.schemas.execution_contract import ExecutionRequest
@@ -42,23 +63,81 @@ def _get_state(config):
     return sage_app.get_state(config)
 
 
+def _verify_ws_live_identity(identity: Identity, bypass_cache: bool = False):
+    """Re-checks expiry and persistent revocation for active WebSocket identities.
+
+    Returns (ok: bool, close_code: int, reason_code: str).
+    """
+    if identity.token_exp is not None and time.time() >= identity.token_exp:
+        return False, 1008, "TOKEN_EXPIRED"
+    if not (auth_mod.IS_PRODUCTION and identity.authentication_method == "jwt"):
+        return True, 1000, "ACTIVE"
+    if not identity.jti or not identity.session_id or identity.token_iat is None:
+        return False, 1008, "MISSING_REQUIRED_SESSION_CLAIMS"
+    try:
+        res = auth_session_service.verify_active_access(
+            jti=identity.jti,
+            session_id=identity.session_id,
+            user_id=identity.user_id,
+            tenant_id=identity.tenant_id,
+            workspace_id=identity.workspace_id,
+            token_iat=datetime.fromtimestamp(identity.token_iat, tz=timezone.utc),
+            bypass_cache=bypass_cache,
+        )
+    except AuthStoreUnavailableError:
+        return False, 1011, "AUTH_REVOCATION_STORE_UNAVAILABLE"
+    if not res.allowed:
+        return False, 1008, res.reason.value
+    # Refresh server-authoritative attributes on the live socket identity
+    identity.roles = list(res.roles)
+    identity.assigned_plants = list(res.assigned_plants)
+    identity.clearance_level = int(res.clearance_level)
+    identity.status = "ACTIVE"
+    return True, 1000, "ACTIVE"
+
+
 @router.websocket("/ws/sage")
 async def websocket_endpoint(websocket: WebSocket):
     # Handshake Auth Token Inspection
-    token = websocket.query_params.get("token")
+    # Production prohibits ?token= query parameter to prevent URL/access-log leakage.
+    query_token = websocket.query_params.get("token")
+    if query_token and auth_mod.IS_PRODUCTION:
+        log_security_event("WEBSOCKET_AUTH_FAILURE", {
+            "reason": "Query-parameter token rejected in production",
+            "client": str(websocket.client)
+        }, severity="WARNING")
+        await websocket.close(code=1008)
+        return
+
+    token = None if auth_mod.IS_PRODUCTION else query_token
     if not token:
-        auth_header = websocket.headers.get("authorization") or websocket.headers.get("sec-websocket-protocol")
-        if auth_header and "Bearer " in auth_header:
-            token = auth_header.split("Bearer ")[-1].strip()
-        elif auth_header:
-            token = auth_header.strip()
+        auth_header = websocket.headers.get("authorization")
+        if auth_header and auth_header.startswith("Bearer "):
+            token = auth_header.split(" ", 1)[1].strip()
+    if not token:
+        ws_cookies = getattr(websocket, "cookies", {}) or {}
+        token = ws_cookies.get(ACCESS_COOKIE_NAME)
+    if not token:
+        proto_hdr = websocket.headers.get("sec-websocket-protocol")
+        if proto_hdr:
+            parts = [p.strip() for p in proto_hdr.split(",") if p.strip()]
+            if len(parts) >= 2 and parts[0].lower() == "bearer":
+                token = parts[1]
 
     provider = get_auth_provider()
     try:
         if token:
             identity = provider.authenticate_token(token)
-        elif not SAGE_AUTH_ENABLED and not IS_PRODUCTION:
-            identity = Identity(user_id="dev_ws_user", roles=["operator", "manager"])
+        elif not SAGE_AUTH_ENABLED and not auth_mod.IS_PRODUCTION:
+            identity = Identity(
+                user_id="dev_ws_user",
+                tenant_id="tenant_default",
+                workspace_id="workspace_default",
+                roles=["operator", "manager"],
+                assigned_plants=["plant_01"],
+                status="ACTIVE",
+                authentication_method="dev_mode",
+            )
         else:
             identity = provider.authenticate_token("")
     except Exception as auth_err:
@@ -71,7 +150,6 @@ async def websocket_endpoint(websocket: WebSocket):
         return
 
     # HARDENING RULE: A client query parameter or header must NOT supply a session for a JWT identity.
-    # For server-authoritative identities (e.g. JWT), session_id must come strictly from token claims.
     if not identity.is_server_authoritative:
         session_val = (
             identity.session_id
@@ -92,13 +170,39 @@ async def websocket_endpoint(websocket: WebSocket):
         await websocket.close(code=1008)
         return
 
+    # Handshake persistent revocation check (always bypass cache at connect)
+    ok_live, close_code, reason_code = await asyncio.to_thread(_verify_ws_live_identity, identity, True)
+    if not ok_live:
+        log_security_event("WEBSOCKET_AUTH_FAILURE", {
+            "reason": reason_code,
+            "user_id": identity.user_id,
+            "session_id": identity.session_id,
+            "client": str(websocket.client)
+        }, severity="WARNING")
+        await websocket.close(code=close_code)
+        return
+
     await websocket.accept()
     websocket.state.identity = identity
-    
+    active_workspace = identity.workspace_id or "workspace_default"
+    conn_id = f"ws_{uuid.uuid4().hex}"
+    revoke_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    auth_session_service.ws_registry.register(
+        conn_id=conn_id,
+        session_id=identity.session_id,
+        jti=identity.jti or "",
+        user_id=identity.user_id,
+        tenant_id=identity.tenant_id,
+        workspace_id=active_workspace,
+        loop=loop,
+        revoke_event=revoke_event,
+    )
+
     # Initialize session database connection in DatabaseConnectionManager
     db_manager.create_connection(
         tenant_id=identity.tenant_id,
-        workspace_id="workspace_default",
+        workspace_id=active_workspace,
         session_id=identity.session_id,
         connection_string=f"sqlite:///{DEFAULT_DB_PATH}",
         connection_id="sqlite_main"
@@ -110,10 +214,37 @@ async def websocket_endpoint(websocket: WebSocket):
         "client": str(websocket.client)
     })
 
-    # Unique thread ID per session for LangGraph memory
-    thread_id = id(websocket)
-    config = {"configurable": {"thread_id": str(thread_id)}}
-    
+    # Server-authoritative session-scoped thread ID (not process memory address)
+    thread_id = f"{identity.tenant_id}:{active_workspace}:{identity.session_id}:{conn_id}"
+    config = {"configurable": {"thread_id": thread_id}}
+
+    async def _reauth_watchdog():
+        interval = max(1, int(SAGE_WS_REAUTH_INTERVAL_SECONDS))
+        while True:
+            try:
+                await asyncio.wait_for(revoke_event.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                pass
+            revoke_event.clear()
+            ok_chk, c_code, r_code = await asyncio.to_thread(_verify_ws_live_identity, identity, True)
+            if not ok_chk:
+                log_security_event("WEBSOCKET_REVOKED_DISCONNECT", {
+                    "user_id": identity.user_id,
+                    "session_id": identity.session_id,
+                    "reason": r_code,
+                }, severity="WARNING")
+                try:
+                    await websocket.send_text(json.dumps({"type": "auth_revoked", "reason": r_code}))
+                except Exception:
+                    pass
+                try:
+                    await websocket.close(code=c_code)
+                except Exception:
+                    pass
+                return
+
+    watchdog_task = asyncio.create_task(_reauth_watchdog())
+
     try:
         while True:
             data = await websocket.receive_text()
@@ -133,7 +264,22 @@ async def websocket_endpoint(websocket: WebSocket):
 
             payload = json.loads(data)
             command = payload.get("command")
-            
+
+            # Re-verify revocation/expiry before EVERY command (bypass cache on approve/execute)
+            ok_cmd, c_code, r_code = await asyncio.to_thread(
+                _verify_ws_live_identity, identity, command in ("approve", "execute")
+            )
+            if not ok_cmd:
+                log_security_event("WEBSOCKET_REVOKED_COMMAND_BLOCKED", {
+                    "user_id": identity.user_id,
+                    "session_id": identity.session_id,
+                    "command": command,
+                    "reason": r_code,
+                }, severity="WARNING")
+                await websocket.send_text(json.dumps({"type": "auth_revoked", "reason": r_code}))
+                await websocket.close(code=c_code)
+                break
+
             if command == "chat":
                 user_input = payload.get("text")
                 
@@ -146,7 +292,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     input_state = {
                         "messages": [HumanMessage(content=user_input)],
                         "tenant_id": identity.tenant_id,
-                        "workspace_id": "workspace_default",
+                        "workspace_id": active_workspace,
                         "session_id": identity.session_id,
                         "connection_id": "sqlite_main"
                     }
@@ -325,7 +471,7 @@ async def websocket_endpoint(websocket: WebSocket):
                             if stored_act:
                                 pol_ctx = PolicyEvaluationContext(
                                     tenant_id=identity.tenant_id,
-                                    workspace_id="workspace_default",
+                                    workspace_id=active_workspace,
                                     session_id=identity.session_id,
                                     user_id=identity.user_id,
                                     plant_id=stored_act.target.plant_id,
@@ -555,4 +701,7 @@ async def websocket_endpoint(websocket: WebSocket):
             "client": str(websocket.client)
         })
         print(f"UI Disconnected from Cortex (User: {identity.user_id}).")
+    finally:
+        watchdog_task.cancel()
+        auth_session_service.ws_registry.unregister(conn_id)
 

@@ -71,40 +71,35 @@ Every execution request passes through ten sequential security and integrity gat
 - Transitions transaction lifecycle: `READY` $\to$ `EXECUTING` $\to$ `COMMITTED` (or `FAILED`).
 - Attempting to execute an already completed action/transaction returns idempotent cached results or raises HTTP 409.
 
-### Gate 5: Cryptographic Hash & Expiry Verification
-- Recomputes canonical SHA-256 fingerprint over action/transaction parameters.
-- Rejects tampered payloads with HTTP 400 (`INTEGRITY_VIOLATION`) and transitions action to `STALE`.
-- Verifies TTL expiration (`expires_at`). Expired actions/transactions are transitioned to `EXPIRED` and rejected.
+### Gate 5: Canonical Hash, Envelope Consistency & Expiry Verification
+- Recomputes canonical SHA-256 fingerprint covering `bound_action_hash`, `requires_approval`, `risk_level`, `system_risk_level`, `rollback_plan`, `preconditions`, `invariants`, and `expires_at`.
+- Verifies outer `Transaction` envelope matches inner signed `TransactionPlan` (`ENVELOPE_PLAN_MISMATCH`) and rejects mutated/re-hashed bound `Action`s (`ACTION_HASH_DRIFT`).
+- Strictly separates parse errors (`INVALID_EXPIRATION`) from TTL expiry (`TRANSACTION_EXPIRED`), re-checks expiry atomically inside `BEGIN IMMEDIATE` during claim, and re-checks again inside the operational DB write transaction right before writing and right before commit.
 
-### Gate 6: Dual Governance & Two-Person Verification
-- When `requires_approval=True`, enforces that the action was approved by an authorized manager.
-- Strictly enforces the **Two-Person Rule**: Proposer cannot approve their own action (`proposer_id != approver_id`).
-- Actions awaiting approval cannot bypass human signoff.
+### Gate 6: Dual Governance & Cryptographic Approval Binding
+- When `requires_approval=True`, requires `status == READY`, non-empty `approved_by`, non-empty `approval_reference`, and matching `approval_plan_hash` (`APPROVAL_BINDING_MISSING` / `APPROVAL_HASH_MISMATCH`).
+- Strictly enforces the **Two-Person Rule** (`requested_by != approved_by`) atomically inside `record_approval_atomic()` and again at execution.
 
 ### Gate 7: Policy Engine Revalidation
-- Invokes `PolicyEngine.evaluate_action()` immediately prior to execution to detect policy drifts.
-- Re-evaluates risk levels, constraints, blackout windows, and safety limits.
-- If policy evaluation denies the action or requires re-approval, execution is blocked with HTTP 403 (`POLICY_DENIED`).
+- Invokes `PolicyService.evaluate()` immediately prior to execution; denials return `403 POLICY_VIOLATION`.
 
-### Gate 8: Idempotency & Deduplication
-- Checks client-supplied `idempotency_key` against the gateway's idempotency cache.
-- Duplicate requests return the exact previous `ExecutionResult` without re-executing writes.
-- Prevents double-execution of financial transfers, order placements, or equipment actuations.
+### Gate 8: Durable Scoped Idempotency
+- Persists idempotency records in `execution_idempotency_v3` keyed by SHA-256 of `(tenant_id, workspace_id, user_id, session_id, action_id, transaction_id, parameters, dry_run, key)`.
+- Reusing a key across a different user, session, action, or parameters returns `409 IDEMPOTENCY_CONFLICT`.
 
-### Gate 9: Concurrency Locking
-- Acquires non-blocking threading locks per resource identifier (`f"{tenant_id}:{target.resource_id}"`).
-- If another worker or thread is currently executing against the same resource, raises HTTP 409 (`CONCURRENT_EXECUTION`).
-- Automatically releases locks in `finally` blocks upon completion or failure.
+### Gate 9: Monotonic Cross-Worker Lease Fencing
+- Claims `EXECUTING` / `ROLLING_BACK` atomically inside `BEGIN IMMEDIATE` (`transactions_v3`), monotonically incrementing `fencing_token`.
+- Enforces `execution_fence_v3` conditional upsert + read-back inside the operational DB transaction (**mandatory in production**: missing table fails closed with `424 FENCING_TABLE_MISSING`).
+- Paused or stale workers whose lease was reclaimed receive `409 LEASE_FENCED_OUT` and cannot commit late writes or overwrite `transactions_v3` / `action_store`.
 
-### Gate 10: Parameterized Database Write Adapter & Simulation Defense
-- **Zero Raw SQL**: The gateway strictly rejects arbitrary SQL strings. All physical writes are dispatched through parameterized domain adapters:
-  - `UPDATE_INVENTORY`: Parameterized updates against the `inventory` table.
-  - `SET_MACHINE_STATUS`: Parameterized updates against machine status.
-  - `DISPATCH_ORDER` / `GENERIC_WRITE`: Strongly validated structured parameters.
-- **Simulation Mode Defense**: When `data_mode="SIMULATION"`, `dry_run=True`, or the target database is in simulation mode:
-  - The adapter performs dry-run calculations only.
-  - Zero rows are modified (`affected_rows = 0`).
-  - Physical database tables remain completely untouched.
+### Gate 10: Parameterized Write Adapter, Live Preconditions & Verified Read-Back
+- **Zero `:memory:` fallback for `REAL` writes** (`503 DB_CONNECTION_REQUIRED` / `403 DB_READ_ONLY` / `503 DB_CONNECTION_UNAVAILABLE`).
+- **Runtime DDL disabled in production** (`424 TARGET_SCHEMA_MISSING`).
+- **Mandatory live preconditions**: `machines` (for maintenance) and `production_lines` (for production schedules/plans) must exist, be readable, and match exactly 1 valid row — missing/unreadable/ambiguous tables fail closed (`409 PRECONDITION_FAILED`).
+- **Unique-key & single-row enforcement**: Verifies a PK/UNIQUE subset covers the `WHERE` predicate (`424 NON_UNIQUE_TARGET_KEY`), reads with `fetchmany(2)` (`409 AMBIGUOUS_TARGET_ROW`), and enforces `rowcount == 1` (`404 TARGET_NOT_FOUND` / `409 AMBIGUOUS_TARGET_UPDATE`, rolling back on `> 1`).
+- **Pre-commit and post-commit read-back**: Strict equality (`True != 1`), verifying PK, `plant_id`, expected mutated columns, and unchanged columns from `before_row` via `fetchmany(2)` (`POST_COMMIT_VERIFICATION_FAILED` transitions to `FAILED_OR_UNKNOWN`).
+- **Durable audit requirement**: Audit ledger failure on `REAL` writes/rollbacks transitions to `FAILED_OR_UNKNOWN` and raises `500 AUDIT_PERSISTENCE_FAILED`.
+- **Two-DB boundary**: `transactions_v3` (SQLite) and target operational DBs are separate (no XA/2PC). Crash recovery uses `reconcile_stale_transaction()` (two-phase fenced reconciliation).
 
 ---
 
@@ -119,16 +114,14 @@ When executing a transaction plan (`POST /api/v3/transactions/{id}/execute`):
 5. Transitions transaction state: `READY` $\to$ `EXECUTING` $\to$ `COMMITTED`.
 6. Emits tamper-evident `TRANSACTION_COMMITTED` audit event to the append-only ledger.
 
-### 3.2 Transaction Rollback
-When rolling back a committed transaction (`POST /api/v3/transactions/{id}/rollback`):
-1. Restricts caller to privileged roles (`PLANT_MANAGER`, `SAFETY_MANAGER`).
-2. Validates transaction status: Must be `COMMITTED`, `FAILED`, or `ROLLBACK_PENDING`.
-3. Verifies `RollbackCapability`:
-   - If marked `NOT_SUPPORTED` or `IRREVERSIBLE`, rollback is rejected with HTTP 400 (`ROLLBACK_NOT_SUPPORTED`).
-   - If `SUPPORTED` or `PARTIALLY_SUPPORTED`, the rollback engine proceeds.
-4. Executes compensating actions in reverse topological order.
-5. Transitions transaction state: `COMMITTED` $\to$ `ROLLING_BACK` $\to$ `ROLLED_BACK`.
-6. Emits `TRANSACTION_ROLLED_BACK` audit event.
+### 3.2 Transaction Rollback & Crash Recovery
+When rolling back a transaction (`POST /api/v3/transactions/{id}/rollback`):
+1. Requires explicit `transaction.rollback` permission and matching tenant/workspace/plant scope.
+2. Claims `ROLLING_BACK` atomically with a monotonic `fencing_token` from `COMMITTED`, `FAILED`, `FAILED_OR_UNKNOWN`, `ROLLBACK_PENDING`, or `PARTIALLY_RECOVERED`.
+3. Executes real reverse-order SQL compensation from durably persisted `before_images` inside fenced operational DB transactions (`execution_fence_v3`), verifying restored state via `fetchmany(2)` strict read-back and checkpointing each step (`RESTORED_VERIFIED` / `FAILED`).
+4. Fails closed on missing preimages (`ROLLBACK_PREIMAGE_MISSING`), `DELETE` ops (`DELETE_COMPENSATION_UNSUPPORTED`), unknown ops (`UNSUPPORTED_COMPENSATION_OP`), and invalid/wildcard `plant_id` (`INVALID_PREIMAGE_METADATA`).
+5. Reports honest terminal states: `ROLLED_BACK`, `PARTIALLY_RECOVERED`, or `ROLLBACK_FAILED` — never fabricates success.
+6. Stuck `EXECUTING` / `ROLLING_BACK` leases from crashed workers are reconciled via `reconcile_stale_transaction()` (two-phase fenced: bumps `transactions_v3.fencing_token`, advances `execution_fence_v3` before inspecting live rows, then transitions to `ROLLED_BACK`, `ROLLBACK_PENDING`, or `FAILED_OR_UNKNOWN`).
 
 ---
 
@@ -138,8 +131,9 @@ When rolling back a committed transaction (`POST /api/v3/transactions/{id}/rollb
 | :--- | :--- | :--- | :--- |
 | `POST` | `/api/v3/actions/{action_id}/execute` | `action.execute` | Execute approved action via gateway |
 | `POST` | `/api/v3/actions/{action_id}/approve` | `action.approve` | Approve action under two-person rule |
-| `POST` | `/api/v3/transactions/{transaction_id}/execute` | `transaction.execute` | Execute transaction plan via gateway |
-| `POST` | `/api/v3/transactions/{transaction_id}/rollback` | `transaction.rollback` | Roll back transaction via compensating engine |
+| `POST` | `/api/v3/transactions/{transaction_id}/approve` | `transaction.approve` | Atomically bind `approval_plan_hash` under two-person rule |
+| `POST` | `/api/v3/transactions/{transaction_id}/execute` | `transaction.execute` | Execute fenced transaction plan via gateway |
+| `POST` | `/api/v3/transactions/{transaction_id}/rollback` | `transaction.rollback` | Execute verified before-image compensating rollback |
 
 ### WebSocket Real-time Execution
 In `backend/api/websocket.py`:

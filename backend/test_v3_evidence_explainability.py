@@ -195,6 +195,7 @@ def test_identity_analyst():
         workspace_id="workspace_w1",
         assigned_plants=["PLANT-01"],
         roles=["ANALYST"],
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -207,6 +208,7 @@ def test_identity_viewer():
         workspace_id="workspace_w1",
         assigned_plants=["PLANT-01"],
         roles=["VIEWER"],
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -219,6 +221,7 @@ def test_identity_other_tenant():
         workspace_id="workspace_w2",
         assigned_plants=["PLANT-02"],
         roles=["ANALYST"],
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 

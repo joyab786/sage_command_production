@@ -124,14 +124,10 @@ export default function ObsidianCommandCenter() {
   const [isAnalyzingImage, setIsAnalyzingImage] = useState(false);
   const imageInputRef = useRef<HTMLInputElement>(null);
 
-  // --- WEBSOCKET TETHER ---
+  // --- WEBSOCKET TETHER (HttpOnly cookie authenticated; no URL token/session params) ---
   useEffect(() => {
-    const sessionId = getClientSessionId();
-    const rawWsUrl =
+    const wsUrl =
       process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000/ws/sage";
-    const wsUrl = rawWsUrl.includes("?")
-      ? `${rawWsUrl}&session_id=${encodeURIComponent(sessionId)}`
-      : `${rawWsUrl}?session_id=${encodeURIComponent(sessionId)}`;
     const socket = new WebSocket(wsUrl);
 
     socket.onopen = () => {
@@ -362,10 +358,16 @@ export default function ObsidianCommandCenter() {
 
       const response = await fetch("http://localhost:8000/api/v3/database/connections", {
         method: "POST",
+        credentials: "include",
         headers: {
           "Content-Type": "application/json",
-          "Authorization": "Bearer manager_token",
-          "X-Session-ID": getClientSessionId(),
+          ...(typeof document !== "undefined" && document.cookie.includes("sage_csrf_token=")
+            ? {
+                "X-CSRF-Token": decodeURIComponent(
+                  document.cookie.match(/(?:^|; )sage_csrf_token=([^;]*)/)?.[1] || ""
+                ),
+              }
+            : {}),
         },
         body: JSON.stringify({
           database_type: dbType,

@@ -133,6 +133,7 @@ def viewer_identity():
         permissions=["memory.read"],
         assigned_plants=["plant_01"],
         clearance_level=1,
+        status="ACTIVE",
     )
 
 
@@ -146,6 +147,7 @@ def operator_identity():
         permissions=["memory.read", "memory.write"],
         assigned_plants=["plant_01"],
         clearance_level=2,
+        status="ACTIVE",
     )
 
 
@@ -159,6 +161,7 @@ def manager_identity():
         permissions=["memory.read", "memory.write", "memory.verify", "memory.admin"],
         assigned_plants=["*"],
         clearance_level=4,
+        status="ACTIVE",
     )
 
 
@@ -1212,6 +1215,7 @@ class TestPrompt34ASecurityNegativeIsolation:
             permissions=["memory.read", "memory.write", "memory.verify", "memory.admin"],
             assigned_plants=["plant_01"],
             clearance_level=4,
+            status="ACTIVE",
         )
 
     @pytest.fixture

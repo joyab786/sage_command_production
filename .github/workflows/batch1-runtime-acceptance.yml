@@ -1,0 +1,167 @@
+name: Batch 1 Runtime Acceptance
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - review/batch1-runtime-acceptance
+
+permissions:
+  contents: read
+
+jobs:
+  backend-runtime-acceptance:
+    name: Backend pytest (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.14"]
+
+    env:
+      SAGE_ENV: test
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          allow-prereleases: false
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc libpq-dev
+
+      - name: Install declared backend and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-cache-dir -r backend/requirements.txt -r backend/requirements-dev.txt
+
+      - name: Record runtime and installed dependency versions
+        run: |
+          mkdir -p artifacts/py-${{ matrix.python-version }}
+          python --version | tee artifacts/py-${{ matrix.python-version }}/python-version.txt
+          pip freeze | tee artifacts/py-${{ matrix.python-version }}/pip-freeze.txt
+
+      - name: Run new targeted security closure regressions
+        id: security_closure
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=long \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-security-closure.xml \
+            backend/test_v3_batch1_identity_authz.py -k TestBatch1SecurityClosure \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/security-closure.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          echo "SECURITY_CLOSURE_EXIT=$rc"
+
+      - name: Run new Batch 1 regression tests
+        id: batch1_regressions
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=long \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-batch1-regressions.xml \
+            backend/test_v3_batch1_identity_authz.py \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/batch1-regressions.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          echo "BATCH1_REGRESSIONS_EXIT=$rc"
+
+      - name: Run required Batch 1 test suites
+        id: required_tests
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=long \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-required.xml \
+            backend/test_v3_batch1_identity_authz.py \
+            backend/test_v3_session_fail_closed.py \
+            backend/test_v3_production_mode_matrix.py \
+            backend/test_v3_authorization.py \
+            backend/test_v3_policy_engine.py \
+            backend/test_v3_digital_twin.py \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/required.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          echo "REQUIRED_EXIT=$rc"
+
+      - name: Run related Batch 1 route, service, and repository suites
+        id: related_tests
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=long \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-related.xml \
+            backend/test_v3_action_api.py \
+            backend/test_v3_audit_ledger.py \
+            backend/test_v3_database_api_contract.py \
+            backend/test_v3_database_architecture.py \
+            backend/test_v3_db_gateway.py \
+            backend/test_v3_transactions.py \
+            backend/test_v3_predictive_maintenance.py \
+            backend/test_v3_blast_radius.py \
+            backend/test_v3_demand_forecasting.py \
+            backend/test_v3_supplier_risk.py \
+            backend/test_v3_sensor_fusion.py \
+            backend/test_v3_what_if_simulation.py \
+            backend/test_v3_optimization.py \
+            backend/test_v3_decision_engine.py \
+            backend/test_v3_evidence_explainability.py \
+            backend/test_v3_confidence_uncertainty.py \
+            backend/test_v3_sop_rag.py \
+            backend/test_v3_closed_loop_learning.py \
+            backend/test_v3_closed_loop_outcome_evaluation.py \
+            backend/test_v3_continuous_verification.py \
+            backend/test_v3_security.py \
+            backend/test_v3_security_integration.py \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/related.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          echo "RELATED_EXIT=$rc"
+
+      - name: Run complete backend test suite
+        id: full_suite
+        env:
+          PYTHONPATH: "${{ github.workspace }}"
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=short \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-full.xml \
+            backend/ \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/full.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          echo "FULL_EXIT=$rc"
+
+      - name: Upload runtime acceptance artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: batch1-runtime-acceptance-py-${{ matrix.python-version }}
+          path: artifacts/py-${{ matrix.python-version }}/
+          retention-days: 30
+
+      - name: Enforce overall pass status
+        run: |
+          echo "Security closure exit:    ${{ steps.security_closure.outputs.exit_code }}"
+          echo "Batch 1 regressions exit: ${{ steps.batch1_regressions.outputs.exit_code }}"
+          echo "Required exit:            ${{ steps.required_tests.outputs.exit_code }}"
+          echo "Related exit:             ${{ steps.related_tests.outputs.exit_code }}"
+          echo "Full exit:                ${{ steps.full_suite.outputs.exit_code }}"
+          if [ "${{ steps.security_closure.outputs.exit_code }}" != "0" ] || \
+             [ "${{ steps.batch1_regressions.outputs.exit_code }}" != "0" ] || \
+             [ "${{ steps.required_tests.outputs.exit_code }}" != "0" ] || \
+             [ "${{ steps.related_tests.outputs.exit_code }}" != "0" ] || \
+             [ "${{ steps.full_suite.outputs.exit_code }}" != "0" ]; then
+            echo "One or more test suites failed."
+            exit 1
+          fi

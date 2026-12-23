@@ -20,7 +20,7 @@ from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 try:
-    from core.auth import Identity, require_permission
+    from core.auth import Identity, require_permission, get_authorized_plants, is_plant_authorized
     from data.schemas.decision_engine_contract import (
         DecisionRequest,
         DecisionEvaluation,
@@ -32,7 +32,7 @@ try:
     from repositories.decision_engine_repository import decision_engine_repository
     from services.decision_engine_service import decision_engine_service
 except ModuleNotFoundError:
-    from backend.core.auth import Identity, require_permission
+    from backend.core.auth import Identity, require_permission, get_authorized_plants, is_plant_authorized
     from backend.data.schemas.decision_engine_contract import (
         DecisionRequest,
         DecisionEvaluation,
@@ -73,13 +73,19 @@ async def evaluate_decision(
             detail="Tenant boundary violation: cannot evaluate decision across tenant partition.",
         )
 
-    # Enforce plant isolation
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if request.plant_id and request.plant_id not in user.assigned_plants:
+    # Enforce plant isolation (fail-closed)
+    has_wc, allowed_plants = get_authorized_plants(user)
+    if request.plant_id:
+        if not is_plant_authorized(user, request.plant_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Plant boundary violation: user not authorized for plant '{request.plant_id}'.",
             )
+    elif not has_wc and not allowed_plants:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Plant boundary violation: caller has no assigned plants.",
+        )
 
     try:
         actor_id = getattr(user, "user_id", None) or getattr(user, "sub", "system")
@@ -109,13 +115,12 @@ async def get_decision_evaluation(
             detail=f"Decision evaluation '{decision_id}' not found.",
         )
 
-    # Enforce plant isolation on read
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if result.plant_id and result.plant_id not in user.assigned_plants:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
-            )
+    # Enforce plant isolation on read (fail-closed)
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
+        )
 
     return result
 
@@ -134,16 +139,38 @@ async def list_decision_evaluations(
     user: Identity = Depends(require_permission("decision_engine.read")),
 ):
     """Lists historical decision evaluations for the caller's tenant with pagination."""
-    # Enforce plant isolation
-    effective_plant_id = plant_id
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if plant_id and plant_id not in user.assigned_plants:
+    # Enforce plant isolation (fail-closed; no multi-plant leak)
+    has_wc, allowed_plants = get_authorized_plants(user)
+    if plant_id:
+        if not is_plant_authorized(user, plant_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Plant boundary violation: user not authorized for plant '{plant_id}'.",
             )
-        if not plant_id and len(user.assigned_plants) == 1:
-            effective_plant_id = user.assigned_plants[0]
+        effective_plant_id = plant_id
+    elif has_wc:
+        effective_plant_id = None
+    elif not allowed_plants:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Plant boundary violation: caller has no assigned plants.",
+        )
+    elif len(allowed_plants) == 1:
+        effective_plant_id = allowed_plants[0]
+    else:
+        items = []
+        for p in allowed_plants:
+            items.extend(
+                decision_engine_repository.list_evaluations(
+                    tenant_id=user.tenant_id,
+                    workspace_id=workspace_id,
+                    plant_id=p,
+                    decision_type=decision_type,
+                    limit=limit + offset,
+                    offset=0,
+                )
+            )
+        return DecisionListResponse(items=items[offset : offset + limit], total_count=len(items))
 
     items = decision_engine_repository.list_evaluations(
         tenant_id=user.tenant_id,
@@ -178,6 +205,11 @@ async def get_decision_alternatives(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Decision evaluation '{decision_id}' not found.",
         )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
+        )
 
     alternatives = decision_engine_repository.get_alternatives(decision_id, user.tenant_id)
     return DecisionAlternativesResponse(decision_id=decision_id, alternatives=alternatives)
@@ -199,6 +231,11 @@ async def get_decision_evidence(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Decision evaluation '{decision_id}' not found.",
         )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
+        )
 
     evidence_list = decision_engine_repository.get_evidence(decision_id, user.tenant_id)
     return DecisionEvidenceResponse(decision_id=decision_id, evidence=evidence_list)
@@ -219,6 +256,11 @@ async def get_decision_audit(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Decision evaluation '{decision_id}' not found.",
+        )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
         )
 
     audit_records = decision_engine_repository.get_audit_history(decision_id, user.tenant_id)

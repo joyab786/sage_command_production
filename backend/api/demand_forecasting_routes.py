@@ -3,7 +3,7 @@ from typing import List, Optional
 from pydantic import BaseModel, Field
 
 try:
-    from core.auth import get_current_identity
+    from core.auth import get_current_identity, Identity
     from data.schemas.authorization_contract import (
         UserIdentity, AuthorizationScope, AuthorizationContext, AuthzDecisionEffect
     )
@@ -13,7 +13,7 @@ try:
     )
     from services.demand_forecasting_service import demand_forecasting_service
 except ModuleNotFoundError:
-    from backend.core.auth import get_current_identity
+    from backend.core.auth import get_current_identity, Identity
     from backend.data.schemas.authorization_contract import (
         UserIdentity, AuthorizationScope, AuthorizationContext, AuthzDecisionEffect
     )
@@ -46,9 +46,10 @@ class EvaluateResponse(BaseModel):
     success: bool
     evaluation: ForecastEvaluation
 
-def _authorize(identity: UserIdentity, permission: str, scope: AuthorizationScope):
+def _authorize(identity: Identity, permission: str, scope: AuthorizationScope):
+    user_ident = identity.to_user_identity() if hasattr(identity, "to_user_identity") else identity
     ctx = AuthorizationContext(
-        identity=identity,
+        identity=user_ident,
         required_permission=permission,
         scope=scope,
         data_mode="LIVE"
@@ -63,13 +64,12 @@ def _authorize(identity: UserIdentity, permission: str, scope: AuthorizationScop
 @router.post("/forecast", response_model=ForecastResponse)
 def generate_forecast(
     req: ForecastRequest,
-    identity: UserIdentity = Depends(get_current_identity)
+    identity: Identity = Depends(get_current_identity)
 ):
-    _authorize(identity, "demand_forecasting.analyze", req.target_scope)
-    
-    # Strictly enforce boundaries
+    # Strictly enforce boundaries before running authorization/service
     if req.target_scope.tenant_id != identity.tenant_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tenant mismatch")
+    _authorize(identity, "demand_forecasting.analyze", req.target_scope)
         
     try:
         forecast = demand_forecasting_service.generate_forecast(
@@ -90,12 +90,14 @@ def generate_forecast(
 def get_forecast(
     forecast_id: str,
     target_tenant: str,
-    identity: UserIdentity = Depends(get_current_identity)
+    identity: Identity = Depends(get_current_identity)
 ):
-    scope = AuthorizationScope(tenant_id=target_tenant)
+    if target_tenant != identity.tenant_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tenant mismatch")
+    scope = AuthorizationScope(tenant_id=identity.tenant_id, workspace_id=identity.workspace_id)
     _authorize(identity, "demand_forecasting.read", scope)
     
-    forecast = demand_forecasting_service.get_forecast(forecast_id, target_tenant)
+    forecast = demand_forecasting_service.get_forecast(forecast_id, identity.tenant_id)
     if not forecast:
         raise HTTPException(status_code=404, detail="Forecast not found")
         
@@ -109,19 +111,23 @@ class ForecastsListResponse(BaseModel):
 def query_forecasts(
     target_tenant: str,
     entity_id: Optional[str] = None,
-    identity: UserIdentity = Depends(get_current_identity)
+    identity: Identity = Depends(get_current_identity)
 ):
-    scope = AuthorizationScope(tenant_id=target_tenant)
+    if target_tenant != identity.tenant_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tenant mismatch")
+    scope = AuthorizationScope(tenant_id=identity.tenant_id, workspace_id=identity.workspace_id)
     _authorize(identity, "demand_forecasting.read", scope)
     
-    forecasts = demand_forecasting_service.query_forecasts(target_tenant, entity_id)
+    forecasts = demand_forecasting_service.query_forecasts(identity.tenant_id, entity_id)
     return ForecastsListResponse(success=True, forecasts=forecasts)
 
 @router.post("/evaluate", response_model=EvaluateResponse)
 def evaluate_forecast(
     req: EvaluateRequest,
-    identity: UserIdentity = Depends(get_current_identity)
+    identity: Identity = Depends(get_current_identity)
 ):
+    if req.target_scope.tenant_id != identity.tenant_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tenant mismatch")
     _authorize(identity, "demand_forecasting.evaluate", req.target_scope)
     
     try:

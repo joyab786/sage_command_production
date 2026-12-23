@@ -17,6 +17,7 @@ import sys
 import time
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch
 import jwt
 from fastapi.testclient import TestClient
@@ -42,6 +43,7 @@ try:
     from services.connection_manager import db_manager
     from gateway.db_gateway import db_gateway
     from governance.rate_limiter import rate_limiter, db_test_rate_limiter, db_connect_rate_limiter
+    from auth_test_support import create_temp_auth_service, seed_active_session_from_claims
 except (ImportError, ModuleNotFoundError):
     from backend.server import app
     from backend.core.config import (
@@ -62,6 +64,10 @@ except (ImportError, ModuleNotFoundError):
     from backend.services.connection_manager import db_manager
     from backend.gateway.db_gateway import db_gateway
     from backend.governance.rate_limiter import rate_limiter, db_test_rate_limiter, db_connect_rate_limiter
+    from backend.auth_test_support import create_temp_auth_service, seed_active_session_from_claims
+
+
+_ACTIVE_MATRIX_AUTH_SVC = None
 
 
 def make_jwt(
@@ -80,11 +86,15 @@ def make_jwt(
     **extra_claims
 ) -> str:
     """Helper to mint cryptographically valid JWT tokens with all canonical claims."""
+    now = int(time.time())
     payload = {
         "sub": sub,
+        "jti": f"jti_{uuid.uuid4().hex}",
         "iss": iss,
         "aud": aud,
-        "exp": exp if exp is not None else (time.time() + 3600),
+        "iat": now,
+        "nbf": now,
+        "exp": exp if exp is not None else (now + 600),
         "session_id": session_id,
         "roles": roles if roles is not None else ["operator", "manager"],
         "clearance_level": clearance_level,
@@ -92,7 +102,20 @@ def make_jwt(
         "tenant_id": tenant_id,
         "workspace_id": workspace_id,
     }
+    if isinstance(session_id, str) and session_id.strip():
+        payload["sid"] = session_id.strip()
     payload.update(extra_claims)
+    if (
+        _ACTIVE_MATRIX_AUTH_SVC is not None
+        and isinstance(payload.get("sub"), str) and payload["sub"].strip()
+        and isinstance(payload.get("tenant_id"), str) and payload["tenant_id"].strip()
+        and isinstance(payload.get("workspace_id"), str) and payload["workspace_id"].strip()
+        and isinstance(payload.get("session_id"), str) and payload["session_id"].strip()
+        and isinstance(payload.get("clearance_level"), int) and not isinstance(payload.get("clearance_level"), bool)
+        and isinstance(payload.get("roles"), list) and all(isinstance(r, str) and r.strip() for r in payload["roles"])
+        and isinstance(payload.get("assigned_plants"), list) and all(isinstance(p, str) and p.strip() for p in payload["assigned_plants"])
+    ):
+        seed_active_session_from_claims(_ACTIVE_MATRIX_AUTH_SVC, payload)
     return jwt.encode(payload, secret_key, algorithm=algorithm)
 
 
@@ -123,6 +146,12 @@ class TestV3ProductionModeMatrix(unittest.TestCase):
         config_mod.SAGE_AUTH_ENABLED = True
         auth_mod.SAGE_AUTH_ENABLED = True
 
+        global _ACTIVE_MATRIX_AUTH_SVC
+        self.auth_svc, self.auth_tmpdir = create_temp_auth_service()
+        _ACTIVE_MATRIX_AUTH_SVC = self.auth_svc
+        self.auth_svc_patch = patch.object(auth_mod, "auth_session_service", self.auth_svc)
+        self.auth_svc_patch.start()
+
         # Create temporary SQLite database for canonical tests
         self.tmp_dir = tempfile.mkdtemp()
         self.db_path = os.path.join(self.tmp_dir, "prod_matrix_test.db").replace("\\", "/")
@@ -141,6 +170,12 @@ class TestV3ProductionModeMatrix(unittest.TestCase):
         db_connect_rate_limiter.clear()
 
     def tearDown(self):
+        global _ACTIVE_MATRIX_AUTH_SVC
+        self.auth_svc_patch.stop()
+        _ACTIVE_MATRIX_AUTH_SVC = None
+        self.auth_svc.repository.engine.dispose()
+        if self.auth_tmpdir:
+            self.auth_tmpdir.cleanup()
         self.prod_env_patch.stop()
         config_mod.IS_PRODUCTION = self.orig_config_is_prod
         auth_mod.IS_PRODUCTION = self.orig_auth_is_prod
@@ -203,14 +238,14 @@ class TestV3ProductionModeMatrix(unittest.TestCase):
 
     def test_05_security_headers_on_422_validation_error(self):
         """Security headers present on 422 Unprocessable Entity responses."""
-        token = make_jwt(roles=["operator", "manager"])
+        token = make_jwt(roles=["administrator"])
         res = self.client.post("/api/v3/database/connections", json={"invalid": "payload"}, headers={"Authorization": f"Bearer {token}"})
         self.assertEqual(res.status_code, 422)
         self._assert_security_headers(res)
 
     def test_06_security_headers_on_501_not_implemented(self):
         """Security headers present on 501 Not Implemented responses."""
-        token = make_jwt(roles=["operator", "manager"])
+        token = make_jwt(roles=["administrator"])
         res = self.client.post("/api/v3/database/connections/conn_any/rotate-credentials", headers={"Authorization": f"Bearer {token}"})
         self.assertEqual(res.status_code, 501)
         self._assert_security_headers(res)
@@ -243,7 +278,9 @@ class TestV3ProductionModeMatrix(unittest.TestCase):
         op_token = make_jwt(roles=["operator"])
         res = self.client.post("/api/v3/database/connections/conn_test/revoke", headers={"Authorization": f"Bearer {op_token}"})
         self.assertEqual(res.status_code, 403)
-        self.assertIn("Role clearance 'MANAGER' is required", res.text)
+        detail = res.json()["detail"]
+        self.assertEqual(detail["reason_code"], "INSUFFICIENT_ROLE_PERMISSIONS")
+        self.assertEqual(detail["required_permission"], "database.connection.admin")
 
     # =========================================================================
     # 4. DATABASE ROUTES CANONICAL LIFECYCLE
@@ -349,17 +386,17 @@ class TestV3ProductionModeMatrix(unittest.TestCase):
         - Workspace A disconnect succeeds and closes engine
         """
         token_ws_a = make_jwt(
-            user_id="usr_ws_a",
+            sub="usr_ws_a",
             tenant_id="tenant_iso",
             workspace_id="workspace_alpha",
-            session_id="sess_iso_001",
+            session_id="sess_iso_alpha_001",
             roles=["operator", "manager", "admin", "administrator"]
         )
         token_ws_b = make_jwt(
-            user_id="usr_ws_b",
+            sub="usr_ws_b",
             tenant_id="tenant_iso",
             workspace_id="workspace_beta",
-            session_id="sess_iso_001",
+            session_id="sess_iso_beta_001",
             roles=["operator", "manager", "admin", "administrator"]
         )
 
@@ -471,7 +508,9 @@ class TestV3ProductionModeMatrix(unittest.TestCase):
         # Attempt an admin revoke operation using client header escalation
         res = self.client.post("/api/v3/database/connections/conn_test/revoke", headers=malicious_headers)
         self.assertEqual(res.status_code, 403)
-        self.assertIn("Role clearance 'MANAGER' is required", res.text)
+        detail = res.json()["detail"]
+        self.assertEqual(detail["reason_code"], "INSUFFICIENT_ROLE_PERMISSIONS")
+        self.assertEqual(detail["required_permission"], "database.connection.admin")
 
     # =========================================================================
     # 7. SSRF IN PRODUCTION
@@ -479,7 +518,7 @@ class TestV3ProductionModeMatrix(unittest.TestCase):
 
     def test_17_ssrf_rejects_forbidden_targets_in_production(self):
         """Reject private IP, loopback, link-local, file://, unix socket in connection string."""
-        token = make_jwt()
+        token = make_jwt(roles=["administrator"])
         headers = {"Authorization": f"Bearer {token}"}
 
         targets = [
@@ -517,7 +556,7 @@ class TestV3ProductionModeMatrix(unittest.TestCase):
 
     def test_18_error_contract_consistency(self):
         """Verify error contract format consistency across status codes."""
-        token = make_jwt()
+        token = make_jwt(roles=["administrator"])
         headers = {"Authorization": f"Bearer {token}"}
 
         # 400 Bad Request
@@ -532,8 +571,8 @@ class TestV3ProductionModeMatrix(unittest.TestCase):
         body_401 = res_401.json()
         self.assertTrue("detail" in body_401 or "error" in body_401)
 
-        # 403 Forbidden
-        op_token = make_jwt(roles=["operator"])
+        # 403 Forbidden (distinct user/session so server-authoritative admin membership stays intact)
+        op_token = make_jwt(sub="usr_op_403", session_id="session_op_403", roles=["operator"])
         res_403 = self.client.post("/api/v3/database/connections/conn_test/revoke", headers={"Authorization": f"Bearer {op_token}"})
         self.assertEqual(res_403.status_code, 403)
         body_403 = res_403.json()

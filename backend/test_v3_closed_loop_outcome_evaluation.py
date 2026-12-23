@@ -185,6 +185,7 @@ def test_identity():
         ],
         assigned_plants=["plant_01", "plant_02"],
         clearance_level=2,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -208,6 +209,7 @@ def admin_identity():
         ],
         assigned_plants=["*"],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -1890,7 +1892,7 @@ def test_47_correct_mean_absolute_error(temp_db, test_identity, admin_identity):
         service.record_observed_outcome(admin_identity, outc)
         service.evaluate_prediction_outcome(test_identity, f"pred_mae_{i}", f"outc_mae_{i}")
 
-    metrics = service.get_aggregate_metrics(test_identity, PredictionType.OPERATIONAL_COST, min_sample_threshold=5)
+    metrics = service.get_aggregate_metrics(test_identity, PredictionType.OPERATIONAL_COST, plant_id="plant_01", min_sample_threshold=5)
     assert metrics.eligible_sample_count == 5
     assert metrics.sample_status == "SUFFICIENT_DATA"
     assert metrics.mean_absolute_error == 6.0
@@ -1943,7 +1945,7 @@ def test_48_correct_root_mean_squared_error(temp_db, test_identity, admin_identi
         service.record_observed_outcome(admin_identity, outc)
         service.evaluate_prediction_outcome(test_identity, f"pred_rmse_{i}", f"outc_rmse_{i}")
 
-    metrics = service.get_aggregate_metrics(test_identity, PredictionType.RECOVERY_DURATION, min_sample_threshold=2)
+    metrics = service.get_aggregate_metrics(test_identity, PredictionType.RECOVERY_DURATION, plant_id="plant_01", min_sample_threshold=2)
     assert metrics.root_mean_squared_error == round(math.sqrt(12.5), 4)
 
 
@@ -1992,7 +1994,7 @@ def test_49_correct_signed_mean_bias(temp_db, test_identity, admin_identity):
         service.record_observed_outcome(admin_identity, outc)
         service.evaluate_prediction_outcome(test_identity, f"pred_bias_{i}", f"outc_bias_{i}")
 
-    metrics = service.get_aggregate_metrics(test_identity, PredictionType.PRODUCTION_THROUGHPUT, min_sample_threshold=2)
+    metrics = service.get_aggregate_metrics(test_identity, PredictionType.PRODUCTION_THROUGHPUT, plant_id="plant_01", min_sample_threshold=2)
     assert metrics.signed_mean_error == 7.0
 
 
@@ -2031,7 +2033,7 @@ def test_50_zero_denominator_mape_not_fabricated(temp_db, test_identity, admin_i
     service.record_observed_outcome(admin_identity, outc)
     service.evaluate_prediction_outcome(test_identity, "pred_mape_zero", "outc_mape_zero")
 
-    metrics = service.get_aggregate_metrics(test_identity, PredictionType.ENERGY_CONSUMPTION, min_sample_threshold=1)
+    metrics = service.get_aggregate_metrics(test_identity, PredictionType.ENERGY_CONSUMPTION, plant_id="plant_01", min_sample_threshold=1)
     assert metrics.mean_absolute_percentage_error is None  # Denominator is zero
 
 
@@ -2041,6 +2043,7 @@ def test_51_insufficient_sample_count_is_explicit(temp_db, test_identity):
     metrics = service.get_aggregate_metrics(
         test_identity,
         PredictionType.DEMAND_FORECAST,
+        plant_id="plant_01",
         min_sample_threshold=10,
     )
     assert metrics.eligible_sample_count == 0
@@ -2128,8 +2131,8 @@ def test_52_incompatible_prediction_types_not_combined(temp_db, test_identity, a
     service.evaluate_prediction_outcome(test_identity, "pred_dom_1", "outc_dom_1")
     service.evaluate_prediction_outcome(test_identity, "pred_dom_2", "outc_dom_2")
 
-    demand_metrics = service.get_aggregate_metrics(test_identity, PredictionType.DEMAND_FORECAST)
-    recovery_metrics = service.get_aggregate_metrics(test_identity, PredictionType.RECOVERY_DURATION)
+    demand_metrics = service.get_aggregate_metrics(test_identity, PredictionType.DEMAND_FORECAST, plant_id="plant_01")
+    recovery_metrics = service.get_aggregate_metrics(test_identity, PredictionType.RECOVERY_DURATION, plant_id="plant_01")
 
     assert demand_metrics.eligible_sample_count == 1
     assert demand_metrics.mean_absolute_error == 5.0
@@ -2239,7 +2242,7 @@ def test_54_simulation_and_real_outcomes_not_silently_mixed(temp_db, test_identi
     service.evaluate_prediction_outcome(test_identity, "pred_r", "outc_r")
     service.evaluate_prediction_outcome(test_identity, "pred_s", "outc_s")
 
-    real_metrics = service.get_aggregate_metrics(test_identity, PredictionType.DEMAND_FORECAST, data_mode=DataMode.REAL)
+    real_metrics = service.get_aggregate_metrics(test_identity, PredictionType.DEMAND_FORECAST, plant_id="plant_01", data_mode=DataMode.REAL)
     assert real_metrics.eligible_sample_count == 1
     assert real_metrics.mean_absolute_error == 10.0
 
@@ -2283,6 +2286,7 @@ def test_55_bounded_date_windows_enforced(temp_db, test_identity, admin_identity
     metrics_old_win = service.get_aggregate_metrics(
         test_identity,
         PredictionType.DEMAND_FORECAST,
+        plant_id="plant_01",
         window_start=(datetime.now(timezone.utc) - timedelta(days=20)).isoformat().replace("+00:00", "Z"),
         window_end=(datetime.now(timezone.utc) - timedelta(days=10)).isoformat().replace("+00:00", "Z"),
     )
@@ -2308,7 +2312,7 @@ def test_56_tenant_workspace_plant_isolation_in_aggregates(temp_db, test_identit
 def test_57_aggregate_results_include_sample_size_and_metric_version(temp_db, test_identity):
     """57. Aggregate results report exact sample count and metric implementation version."""
     repo, service = temp_db
-    metrics = service.get_aggregate_metrics(test_identity, PredictionType.DEMAND_FORECAST)
+    metrics = service.get_aggregate_metrics(test_identity, PredictionType.DEMAND_FORECAST, plant_id="plant_01")
     assert hasattr(metrics, "eligible_sample_count")
     assert metrics.metric_implementation_version == METRIC_IMPLEMENTATION_VERSION
 
@@ -2363,7 +2367,7 @@ def test_58_eligible_evaluation_retrievable_within_scope(temp_db, test_identity,
     service.record_observed_outcome(admin_identity, outc)
     service.evaluate_prediction_outcome(test_identity, "pred_ctx_1", "outc_ctx_1")
 
-    context = service.get_governed_learning_context(test_identity, PredictionType.RECOVERY_DURATION)
+    context = service.get_governed_learning_context(test_identity, PredictionType.RECOVERY_DURATION, plant_id="plant_01")
     assert context.sample_count == 1
     assert context.mean_absolute_error == 0.5
     assert context.provenance == "verified_outcome_evaluations"
@@ -2403,7 +2407,7 @@ def test_59_unverified_outcome_excluded_from_learning_context(temp_db, test_iden
     service.record_observed_outcome(test_identity, outc)
     service.evaluate_prediction_outcome(test_identity, "pred_unv_ctx", "outc_unv_ctx")
 
-    context = service.get_governed_learning_context(test_identity, PredictionType.OPERATIONAL_COST)
+    context = service.get_governed_learning_context(test_identity, PredictionType.OPERATIONAL_COST, plant_id="plant_01")
     assert context.sample_count == 0  # Unverified is excluded
 
 
@@ -2506,7 +2510,7 @@ def test_62_invalidated_evidence_excluded_from_learning_context(temp_db, test_id
 def test_63_insufficient_data_status_preserved(temp_db, test_identity):
     """63. Governed learning context preserves INSUFFICIENT_DATA status and documents limitations."""
     repo, service = temp_db
-    ctx = service.get_governed_learning_context(test_identity, PredictionType.MISSION_CRITERION)
+    ctx = service.get_governed_learning_context(test_identity, PredictionType.MISSION_CRITERION, plant_id="plant_01")
     assert ctx.evaluation_status == "INSUFFICIENT_DATA"
     assert any("below minimum threshold" in lim for lim in ctx.limitations)
 
@@ -2987,7 +2991,7 @@ def test_79_concurrent_metric_queries_return_consistent_results(temp_db, test_id
     service.evaluate_prediction_outcome(test_identity, "pred_conc_m", "outc_conc_m")
 
     def get_metrics():
-        return service.get_aggregate_metrics(test_identity, PredictionType.DEMAND_FORECAST, min_sample_threshold=1)
+        return service.get_aggregate_metrics(test_identity, PredictionType.DEMAND_FORECAST, plant_id="plant_01", min_sample_threshold=1)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
         futures = [executor.submit(get_metrics) for _ in range(8)]
@@ -3192,7 +3196,7 @@ def test_89_no_raw_secrets_in_records():
 def test_90_no_fabricated_metrics_on_failure(temp_db, test_identity):
     """90. When no eligible data exists, metrics return None rather than fabricated numbers."""
     repo, service = temp_db
-    metrics = service.get_aggregate_metrics(test_identity, PredictionType.MAINTENANCE_RISK)
+    metrics = service.get_aggregate_metrics(test_identity, PredictionType.MAINTENANCE_RISK, plant_id="plant_01")
     assert metrics.eligible_sample_count == 0
     assert metrics.mean_absolute_error is None
     assert metrics.mean_absolute_percentage_error is None
@@ -3829,7 +3833,7 @@ def test_105_rejected_verification_evidence_does_not_contaminate_metrics(temp_db
     service.record_observed_outcome(admin_identity, outc_f)
     service.evaluate_prediction_outcome(test_identity, "pred_metric_fab", "outc_metric_fab")
 
-    metrics = service.get_aggregate_metrics(test_identity, PredictionType.OPERATIONAL_COST, min_sample_threshold=1)
+    metrics = service.get_aggregate_metrics(test_identity, PredictionType.OPERATIONAL_COST, plant_id="plant_01", min_sample_threshold=1)
     # Only genuine evaluation is included
     assert metrics.eligible_sample_count == 1
     assert metrics.mean_absolute_error == 5.0
@@ -3921,7 +3925,7 @@ def test_106_rejected_verification_evidence_does_not_enter_governed_learning_con
     service.record_observed_outcome(admin_identity, outc_inv)
     service.evaluate_prediction_outcome(test_identity, "pred_ctx_inv", "outc_ctx_inv")
 
-    ctx = service.get_governed_learning_context(test_identity, PredictionType.OPERATIONAL_COST)
+    ctx = service.get_governed_learning_context(test_identity, PredictionType.OPERATIONAL_COST, plant_id="plant_01")
     assert ctx.sample_count == 1
     assert ctx.mean_absolute_error == 2.0
 
@@ -4377,6 +4381,7 @@ def test_116_authorized_revalidation_remains_tenant_workspace_plant_scoped(temp_
         ],
         assigned_plants=["plant_01"],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -4394,6 +4399,7 @@ def test_116_authorized_revalidation_remains_tenant_workspace_plant_scoped(temp_
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=["*"],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
     # Revalidating with cross_tenant_admin only searches tenant_beta
@@ -4552,6 +4558,7 @@ def test_120_admin_with_empty_plant_assignment_cannot_revalidate_all_plants(temp
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=[],  # Explicitly empty assignment
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -4580,6 +4587,7 @@ def test_121_admin_with_missing_plant_assignment_denied_fail_closed(temp_db, cli
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=None,  # Missing/None assignment
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -4611,6 +4619,7 @@ def test_122_admin_assigned_to_plant_01_cannot_revalidate_plant_02(temp_db, clie
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=["plant_01"],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -4639,6 +4648,7 @@ def test_123_explicit_wildcard_admin_retains_intended_behavior(temp_db, client):
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=["*"],  # Explicit wildcard
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -4700,6 +4710,7 @@ def test_124_denied_empty_or_mismatched_plant_revalidation_causes_no_mutation(te
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=[],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
     with pytest.raises(OutcomeEvaluationScopeMismatchError):
@@ -4718,6 +4729,7 @@ def test_124_denied_empty_or_mismatched_plant_revalidation_causes_no_mutation(te
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=["plant_01"],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
     with pytest.raises(OutcomeEvaluationScopeMismatchError):
@@ -4740,6 +4752,7 @@ def test_125_tenant_and_workspace_isolation_preserved_with_plant_scoping(temp_db
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=["*"],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -4853,6 +4866,7 @@ def test_127_identity_assigned_only_to_plant_01_never_causes_query_for_all_plant
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=["plant_01"],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -4886,6 +4900,7 @@ def test_128_query_for_plant_02_denied_to_plant_01_identity_before_repo_queried(
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=["plant_01"],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -4916,6 +4931,7 @@ def test_129_empty_and_missing_assignments_denied_before_repo_queried(temp_db):
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=[],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
     admin_none = Identity(
@@ -4926,6 +4942,7 @@ def test_129_empty_and_missing_assignments_denied_before_repo_queried(temp_db):
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=None,
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -4969,6 +4986,7 @@ def test_130_explicit_authorized_wildcard_uses_bounded_all_plants_query(temp_db)
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=["*"],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -5000,6 +5018,7 @@ def test_131_multi_plant_assignments_query_only_authorized_plants(temp_db):
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=["plant_01", "plant_02"],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -5031,6 +5050,7 @@ def test_132_revalidation_enforces_overall_limit_across_all_assigned_plants(temp
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=["plant_01", "plant_02"],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -5056,6 +5076,7 @@ def test_133_combining_results_preserves_deterministic_ordering_and_deduplicates
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=["plant_01", "plant_02"],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -5126,6 +5147,7 @@ def test_134_denied_requests_do_not_mutate_evaluation_records(temp_db):
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=["plant_01"],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -5166,6 +5188,7 @@ def test_135_tenant_and_workspace_isolation_remains_intact(temp_db):
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=["plant_01"],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 
@@ -5328,6 +5351,7 @@ def test_139_multi_plant_revalidation_retains_deterministic_ordering_and_overall
         permissions=["learning.evaluation.revalidate"],
         assigned_plants=["plant_01", "plant_02"],
         clearance_level=3,
+        status="ACTIVE",
         is_server_authoritative=True,
     )
 

@@ -18,7 +18,9 @@ try:
         TransactionListResponse,
         TransactionValidateResponse,
         TransactionRevalidateResponse,
-        TransactionCancelResponse
+        TransactionCancelResponse,
+        TransactionApproveRequest,
+        TransactionApproveResponse
     )
     from data.schemas.execution_contract import (
         ExecutionRequest,
@@ -37,7 +39,9 @@ except ModuleNotFoundError:
         TransactionListResponse,
         TransactionValidateResponse,
         TransactionRevalidateResponse,
-        TransactionCancelResponse
+        TransactionCancelResponse,
+        TransactionApproveRequest,
+        TransactionApproveResponse
     )
     from backend.data.schemas.execution_contract import (
         ExecutionRequest,
@@ -129,11 +133,16 @@ def list_transactions(
     offset: int = Query(0, ge=0),
     identity: Identity = Depends(get_current_identity)
 ):
-    """Queries transactions belonging to caller's tenant."""
+    """Queries transactions belonging to caller's tenant and workspace."""
     req_id = f"req_{uuid.uuid4().hex[:8]}"
+    if workspace_id and workspace_id.strip() and workspace_id.strip() != identity.workspace_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot query transactions in another workspace."
+        )
     txs = transaction_service.list_transactions(
         identity=identity,
-        workspace_id=workspace_id,
+        workspace_id=identity.workspace_id,
         status=status_filter,
         limit=limit,
         offset=offset
@@ -195,6 +204,41 @@ def revalidate_transaction(
         )
     except KeyError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.post(
+    "/{transaction_id}/approve",
+    response_model=TransactionApproveResponse,
+    summary="Approve a planned transaction (binds approval to plan hash)",
+    dependencies=[Depends(require_permission("transaction.approve"))]
+)
+def approve_transaction(
+    transaction_id: str,
+    payload: Optional[TransactionApproveRequest] = None,
+    identity: Identity = Depends(get_current_identity)
+):
+    """Records human approval bound to the canonical transaction plan hash and enforces two-person rule."""
+    req_id = f"req_{uuid.uuid4().hex[:8]}"
+    req = payload or TransactionApproveRequest()
+    try:
+        tx = transaction_service.approve_transaction(
+            transaction_id=transaction_id,
+            identity=identity,
+            expected_plan_hash=req.expected_plan_hash,
+            reason=req.reason,
+        )
+        return TransactionApproveResponse(
+            success=True,
+            request_id=req_id,
+            message=f"Transaction '{transaction_id}' approved and transitioned to READY.",
+            transaction=tx,
+        )
+    except KeyError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.post(

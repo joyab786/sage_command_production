@@ -44,8 +44,22 @@ class TestV3DataQuality(unittest.TestCase):
         cls.dq_repo = DataQualityRepository(cls.test_db)
         cls.dq_svc = DataQualityService(cls.dq_repo, cls.ont_svc, cls.kg_svc, cls.dt_svc)
         
-        cls.identity = Identity(user_id="u1", tenant_id="t1", roles=["ANALYST"])
-        cls.identity2 = Identity(user_id="u2", tenant_id="t2", roles=["ANALYST"])
+        cls.identity = Identity(
+            user_id="u1",
+            tenant_id="t1",
+            workspace_id="ws_1",
+            roles=["ANALYST"],
+            assigned_plants=["plant_1"],
+            status="ACTIVE",
+        )
+        cls.identity2 = Identity(
+            user_id="u2",
+            tenant_id="t2",
+            workspace_id="ws_2",
+            roles=["ANALYST"],
+            assigned_plants=["plant_2"],
+            status="ACTIVE",
+        )
 
         # Seed an entity
         cls.e1 = cls.ont_svc.create_entity(
@@ -54,6 +68,7 @@ class TestV3DataQuality(unittest.TestCase):
             entity_type=EntityType.MACHINE,
             canonical_name="machine_1",
             display_name="Machine 1",
+            plant_id="plant_1",
             status=EntityLifecycleState.ACTIVE,
             attributes={}
         )

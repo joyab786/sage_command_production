@@ -76,6 +76,7 @@ CANONICAL_PERMISSIONS: List[Permission] = [
     Permission(permission_id="transaction.read", resource="transaction", action="read", description="View transaction plan and status"),
     Permission(permission_id="transaction.validate", resource="transaction", action="validate", description="Trigger validation or revalidation on transaction plan"),
     Permission(permission_id="transaction.cancel", resource="transaction", action="cancel", description="Cancel planned transaction before execution"),
+    Permission(permission_id="transaction.approve", resource="transaction", action="approve", description="Approve transaction plan awaiting human authorization", is_sensitive=True),
     Permission(permission_id="transaction.execute", resource="transaction", action="execute", description="Execute approved multi-action transaction plan", is_sensitive=True),
     Permission(permission_id="transaction.rollback", resource="transaction", action="rollback", description="Rollback executed multi-action transaction plan", is_sensitive=True),
     
@@ -139,6 +140,11 @@ CANONICAL_PERMISSIONS: List[Permission] = [
     Permission(permission_id="blast_radius.read", resource="blast_radius", action="read", description="View Blast-Radius intelligence analysis and impact results"),
     Permission(permission_id="blast_radius.analyze", resource="blast_radius", action="analyze", description="Trigger deterministic Blast-Radius impact analysis"),
     Permission(permission_id="blast_radius.admin", resource="blast_radius", action="admin", description="Administrative authority over Blast-Radius intelligence settings", is_sensitive=True),
+
+    # Predictive Maintenance Intelligence Foundation (Prompt 21)
+    Permission(permission_id="predictive_maintenance.read", resource="predictive_maintenance", action="read", description="View predictive maintenance risk assessments"),
+    Permission(permission_id="predictive_maintenance.analyze", resource="predictive_maintenance", action="analyze", description="Trigger deterministic predictive maintenance risk assessment"),
+    Permission(permission_id="predictive_maintenance.admin", resource="predictive_maintenance", action="admin", description="Administrative authority over predictive maintenance settings", is_sensitive=True),
 
     # Demand Forecasting Intelligence Foundation (Prompt 22)
     Permission(permission_id="demand_forecasting.read", resource="demand_forecasting", action="read", description="View demand forecasting analytical intelligence"),
@@ -236,6 +242,10 @@ CANONICAL_PERMISSIONS: List[Permission] = [
 
     # System Administration (Strictly Non-Operational)
     Permission(permission_id="user.manage", resource="user", action="manage", description="Create, update, or suspend user identities", is_sensitive=True),
+    Permission(permission_id="user.suspend", resource="user", action="suspend", description="Suspend or revoke user accounts and invalidate active sessions", is_sensitive=True),
+    Permission(permission_id="session.read", resource="session", action="read", description="View own active authenticated sessions"),
+    Permission(permission_id="session.revoke", resource="session", action="revoke", description="Revoke own authenticated sessions", is_sensitive=True),
+    Permission(permission_id="session.admin", resource="session", action="admin", description="Administratively revoke sessions within tenant/workspace scope", is_sensitive=True),
     Permission(permission_id="system.config", resource="system", action="config", description="Configure platform infrastructure and endpoints", is_sensitive=True),
     Permission(permission_id="tenant.admin", resource="tenant", action="admin", description="Tenant configuration and quota administration", is_sensitive=True),
     Permission(permission_id="role.assign", resource="role", action="assign", description="Assign roles to identities", is_sensitive=True),
@@ -271,7 +281,7 @@ SYSTEM_ROLES: List[Role] = [
         role_id="VIEWER",
         name="Viewer",
         scope_type=RoleScopeType.SYSTEM,
-        permissions=["telemetry.read", "database.read", "action.read", "policy.read", "transaction.read", "ontology.read", "knowledge_graph.read", "digital_twin.read", "data_quality.read", "incidents.read", "rca.read", "blast_radius.read", "demand_forecasting.read", "supplier_risk.read", "sensor_fusion.read", "what_if_simulation.read", "optimization.read", "decision_engine.read", "evidence_explainability.read", "confidence_uncertainty.read", "sop_rag.read", "memory.read", "mission.read", "mission.verification.read", "events.read", "events.dispatch.read", "autonomy.read", "learning.prediction.read", "learning.outcome.read", "learning.evaluation.read"],
+        permissions=["telemetry.read", "database.read", "action.read", "policy.read", "transaction.read", "ontology.read", "knowledge_graph.read", "digital_twin.read", "data_quality.read", "incidents.read", "rca.read", "blast_radius.read", "predictive_maintenance.read", "demand_forecasting.read", "supplier_risk.read", "sensor_fusion.read", "what_if_simulation.read", "optimization.read", "decision_engine.read", "evidence_explainability.read", "confidence_uncertainty.read", "sop_rag.read", "memory.read", "mission.read", "mission.verification.read", "events.read", "events.dispatch.read", "autonomy.read", "learning.prediction.read", "learning.outcome.read", "learning.evaluation.read", "session.read", "session.revoke"],
         inherits_from=[],
         description="Read-only observer access to telemetry, action states, and policy rules.",
         is_system_role=True
@@ -280,7 +290,7 @@ SYSTEM_ROLES: List[Role] = [
         role_id="ANALYST",
         name="Analyst",
         scope_type=RoleScopeType.SYSTEM,
-        permissions=["sql.analyze", "action.simulate", "transaction.validate", "digital_twin.scenario", "data_quality.assess", "demand_forecasting.analyze", "demand_forecasting.evaluate", "supplier_risk.analyze", "supplier_risk.history", "sensor_fusion.analyze", "sensor_fusion.evaluate", "what_if_simulation.analyze", "what_if_simulation.evaluate", "optimization.analyze", "optimization.evaluate", "decision_engine.evaluate", "evidence_explainability.explain", "evidence_explainability.validate", "confidence_uncertainty.assess", "confidence_uncertainty.validate", "sop_rag.query", "mission.validate", "mission.verification.request", "autonomy.evaluate", "learning.evaluation.evaluate"],
+        permissions=["sql.analyze", "action.simulate", "transaction.validate", "digital_twin.scenario", "data_quality.assess", "predictive_maintenance.analyze", "demand_forecasting.analyze", "demand_forecasting.evaluate", "supplier_risk.analyze", "supplier_risk.history", "sensor_fusion.analyze", "sensor_fusion.evaluate", "what_if_simulation.analyze", "what_if_simulation.evaluate", "optimization.analyze", "optimization.evaluate", "decision_engine.evaluate", "evidence_explainability.explain", "evidence_explainability.validate", "confidence_uncertainty.assess", "confidence_uncertainty.validate", "sop_rag.query", "mission.validate", "mission.verification.request", "autonomy.evaluate", "learning.evaluation.evaluate"],
         inherits_from=["VIEWER"],
         description="Analytical access including query analysis, simulation preview, and data exploration.",
         is_system_role=True
@@ -332,7 +342,7 @@ SYSTEM_ROLES: List[Role] = [
         role_id="PLANT_MANAGER",
         name="Plant Manager",
         scope_type=RoleScopeType.PLANT,
-        permissions=["action.approve", "production.schedule", "transaction.rollback", "ontology.manage", "knowledge_graph.manage", "digital_twin.manage", "data_quality.manage", "incidents.admin", "rca.admin", "blast_radius.admin", "sop_rag.ingest", "sop_rag.admin", "memory.verify", "memory.admin", "mission.review", "mission.admin", "mission.verification.cancel", "autonomy.grant", "learning.prediction.record"],
+        permissions=["action.approve", "transaction.approve", "production.schedule", "transaction.rollback", "ontology.manage", "knowledge_graph.manage", "digital_twin.manage", "data_quality.manage", "incidents.admin", "rca.admin", "blast_radius.admin", "sop_rag.ingest", "sop_rag.admin", "memory.verify", "memory.admin", "mission.review", "mission.admin", "mission.verification.cancel", "autonomy.grant", "learning.prediction.record"],
         inherits_from=["OPERATOR", "SAFETY_MANAGER", "SUPPLY_CHAIN_MANAGER"],
         description="Senior plant authority responsible for approving high-risk actions, production schedules, and transaction rollbacks.",
         is_system_role=True
@@ -352,7 +362,7 @@ SYSTEM_ROLES: List[Role] = [
         scope_type=RoleScopeType.SYSTEM,
         permissions=[
             "user.manage", "system.config", "tenant.admin", "role.assign",
-            "database.connection.create", "database.connection.admin", "ontology.manage", "knowledge_graph.manage", "digital_twin.manage", "data_quality.manage", "incidents.admin", "rca.admin", "blast_radius.admin", "demand_forecasting.admin", "supplier_risk.admin", "sensor_fusion.admin", "what_if_simulation.admin", "optimization.admin", "decision_engine.admin", "evidence_explainability.admin", "confidence_uncertainty.admin", "sop_rag.ingest", "sop_rag.admin", "memory.write", "memory.verify", "memory.admin",
+            "database.connection.create", "database.connection.admin", "ontology.manage", "knowledge_graph.manage", "digital_twin.manage", "data_quality.manage", "incidents.admin", "rca.admin", "blast_radius.admin", "predictive_maintenance.admin", "demand_forecasting.admin", "supplier_risk.admin", "sensor_fusion.admin", "what_if_simulation.admin", "optimization.admin", "decision_engine.admin", "evidence_explainability.admin", "confidence_uncertainty.admin", "sop_rag.ingest", "sop_rag.admin", "memory.write", "memory.verify", "memory.admin",
             "mission.read", "mission.create", "mission.update", "mission.validate", "mission.review", "mission.cancel", "mission.admin",
             "mission.verification.read", "mission.verification.request", "mission.verification.cancel",
             "events.record", "events.read", "events.dispatch.read",
@@ -367,7 +377,7 @@ SYSTEM_ROLES: List[Role] = [
         role_id="SECURITY_ADMIN",
         name="Security Administrator",
         scope_type=RoleScopeType.SYSTEM,
-        permissions=["policy.manage", "security.audit", "role.manage", "audit.read", "data_quality.manage", "incidents.admin", "demand_forecasting.admin", "autonomy.grant", "autonomy.admin"],
+        permissions=["policy.manage", "security.audit", "role.manage", "audit.read", "data_quality.manage", "incidents.admin", "demand_forecasting.admin", "autonomy.grant", "autonomy.admin", "session.admin", "user.suspend", "user.manage"],
         inherits_from=["VIEWER"],
         description="Security and governance officer responsible for policy rules and authorization role definitions.",
         is_system_role=True
@@ -575,26 +585,42 @@ class ScopeMatcher:
         identity: UserIdentity,
         scope: AuthorizationScope
     ) -> Tuple[bool, Optional[AuthzReasonCode], str]:
-        # 1. Tenant Isolation
-        if identity.tenant_id != scope.tenant_id:
+        # 1. Tenant Isolation (fail closed on empty/missing tenant)
+        ident_tenant = (identity.tenant_id or "").strip()
+        scope_tenant = (scope.tenant_id or "").strip()
+        if not ident_tenant or not scope_tenant or ident_tenant != scope_tenant:
             return False, AuthzReasonCode.TENANT_MISMATCH, (
                 f"Tenant mismatch: identity tenant '{identity.tenant_id}' cannot access resource tenant '{scope.tenant_id}'."
             )
 
-        # 2. Workspace Isolation
-        if scope.workspace_id and scope.workspace_id != "*":
-            # Wildcard workspace or matching workspace required
-            if identity.workspace_id != "*" and identity.workspace_id != scope.workspace_id:
+        # 2. Workspace Isolation (fail closed on empty/missing workspace when scoped)
+        if scope.workspace_id is not None:
+            scope_ws = scope.workspace_id.strip()
+            ident_ws = (identity.workspace_id or "").strip()
+            if not scope_ws or not ident_ws:
+                return False, AuthzReasonCode.WORKSPACE_MISMATCH, (
+                    "Workspace isolation failure: non-empty identity and target workspace are required."
+                )
+            if scope_ws == "*":
+                return False, AuthzReasonCode.WORKSPACE_MISMATCH, (
+                    "Wildcard target workspace '*' is prohibited."
+                )
+            if ident_ws != "*" and ident_ws != scope_ws:
                 return False, AuthzReasonCode.WORKSPACE_MISMATCH, (
                     f"Workspace mismatch: identity workspace '{identity.workspace_id}' cannot access target workspace '{scope.workspace_id}'."
                 )
 
-        # 3. Plant Scope (Hierarchical containment)
-        if scope.plant_id:
-            user_plants = identity.assigned_plants or []
-            if "*" not in user_plants and scope.plant_id not in user_plants:
+        # 3. Plant Scope (Hierarchical containment; empty/None fails closed; target '*' denied)
+        if scope.plant_id is not None and str(scope.plant_id).strip():
+            target_plant = str(scope.plant_id).strip()
+            if target_plant == "*":
                 return False, AuthzReasonCode.PLANT_SCOPE_DENIED, (
-                    f"Plant access denied: user '{identity.user_id}' is assigned to {user_plants}, but operation targets plant '{scope.plant_id}'."
+                    "Wildcard target plant '*' is prohibited."
+                )
+            user_plants = [p.strip() for p in (identity.assigned_plants or []) if isinstance(p, str) and p.strip()]
+            if not user_plants or ("*" not in user_plants and target_plant not in user_plants):
+                return False, AuthzReasonCode.PLANT_SCOPE_DENIED, (
+                    f"Plant access denied: user '{identity.user_id}' is assigned to {user_plants}, but operation targets plant '{target_plant}'."
                 )
 
         return True, None, "Scope validated successfully."
@@ -684,7 +710,16 @@ class AuthorizationService:
                     required_permission=req_perm
                 )
 
-            # Rule 6: RBAC Role & Effective Permission Resolution
+            # Rule 6: Explicit Permission Registry Validation (fail closed on unknown permission)
+            if not self.permission_registry.is_valid(req_perm):
+                return AuthorizationDecision.create(
+                    effect=AuthzDecisionEffect.DENY,
+                    reason_code=AuthzReasonCode.UNKNOWN_PERMISSION,
+                    reason=f"Requested permission '{req_perm}' is not registered in the canonical permission catalog.",
+                    required_permission=req_perm
+                )
+
+            # Rule 6b: RBAC Role & Effective Permission Resolution
             try:
                 effective_perms, perm_to_role = self.role_registry.resolve_effective_permissions(identity.roles)
             except ValueError as cycle_err:
@@ -697,11 +732,11 @@ class AuthorizationService:
 
             # Rule 7: Privileged Operation Protection
             # Administrators and Security Admins strictly do NOT have operational write authority
+            # (even when combined with another role — strict separation of duties).
             operational_actions = {"action.create", "production.propose", "setpoint.adjust", "action.approve"}
             if req_perm in operational_actions:
                 has_admin_role = any(r.upper() in {"ADMINISTRATOR", "SECURITY_ADMIN"} for r in identity.roles)
-                has_op_role = any(r.upper() in {"OPERATOR", "MAINTENANCE_ENGINEER", "PLANT_MANAGER", "SUPPLY_CHAIN_MANAGER"} for r in identity.roles)
-                if has_admin_role and not has_op_role:
+                if has_admin_role:
                     return AuthorizationDecision.create(
                         effect=AuthzDecisionEffect.DENY,
                         reason_code=AuthzReasonCode.ADMIN_OPERATIONAL_OVERRIDE_DISALLOWED,

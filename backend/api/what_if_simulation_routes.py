@@ -21,7 +21,7 @@ from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 try:
-    from core.auth import Identity, require_permission
+    from core.auth import Identity, require_permission, get_authorized_plants, is_plant_authorized
     from data.schemas.what_if_simulation_contract import (
         SimulationResult,
         WhatIfAnalyzeRequest,
@@ -32,7 +32,7 @@ try:
     from services.what_if_simulation_repository import what_if_simulation_repository
     from services.what_if_simulation_service import what_if_simulation_service
 except ModuleNotFoundError:
-    from backend.core.auth import Identity, require_permission
+    from backend.core.auth import Identity, require_permission, get_authorized_plants, is_plant_authorized
     from backend.data.schemas.what_if_simulation_contract import (
         SimulationResult,
         WhatIfAnalyzeRequest,
@@ -73,13 +73,19 @@ async def analyze_what_if_simulation(
             detail="Tenant boundary violation: cannot analyze simulation across tenant partition."
         )
 
-    # Enforce plant isolation if user has plant restrictions
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if request.plant_id and request.plant_id not in user.assigned_plants:
+    # Enforce plant isolation (fail-closed)
+    has_wc, allowed_plants = get_authorized_plants(user)
+    if request.plant_id:
+        if not is_plant_authorized(user, request.plant_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Plant boundary violation: user not authorized for plant '{request.plant_id}'."
             )
+    elif not has_wc and not allowed_plants:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Plant boundary violation: caller has no assigned plants."
+        )
 
     try:
         result = what_if_simulation_service.analyze(request)
@@ -111,12 +117,11 @@ async def get_what_if_simulation(
         )
 
     # Check plant permission if user has plant restrictions
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if result.plant_id and result.plant_id not in user.assigned_plants:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'."
-            )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'."
+        )
 
     return result
 
@@ -136,16 +141,37 @@ async def list_what_if_simulations(
     """
     Lists paginated simulation summaries partitioned by tenant with optional plant/workspace filters.
     """
-    # Enforce plant filter if user is restricted to specific plants
-    effective_plant_id = plant_id
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if plant_id and plant_id not in user.assigned_plants:
+    # Enforce plant filter (fail-closed; no multi-plant leak)
+    has_wc, allowed_plants = get_authorized_plants(user)
+    if plant_id:
+        if not is_plant_authorized(user, plant_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Plant boundary violation: user not authorized for plant '{plant_id}'."
             )
-        if not effective_plant_id and len(user.assigned_plants) == 1:
-            effective_plant_id = user.assigned_plants[0]
+        effective_plant_id = plant_id
+    elif has_wc:
+        effective_plant_id = None
+    elif not allowed_plants:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Plant boundary violation: caller has no assigned plants."
+        )
+    elif len(allowed_plants) == 1:
+        effective_plant_id = allowed_plants[0]
+    else:
+        items = []
+        for p in allowed_plants:
+            items.extend(
+                what_if_simulation_repository.list_simulations(
+                    tenant_id=user.tenant_id,
+                    workspace_id=workspace_id,
+                    plant_id=p,
+                    limit=limit + offset,
+                    offset=0,
+                )
+            )
+        return WhatIfListResponse(items=items[offset : offset + limit], total_count=len(items))
 
     items = what_if_simulation_repository.list_simulations(
         tenant_id=user.tenant_id,
@@ -182,12 +208,11 @@ async def get_simulation_impact(
             detail=f"Simulation result '{simulation_id}' not found."
         )
 
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if result.plant_id and result.plant_id not in user.assigned_plants:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'."
-            )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'."
+        )
 
     return WhatIfImpactResponse(simulation_id=simulation_id, impacts=result.impact_assessments)
 
@@ -211,11 +236,10 @@ async def get_simulation_evidence(
             detail=f"Simulation result '{simulation_id}' not found."
         )
 
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if result.plant_id and result.plant_id not in user.assigned_plants:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'."
-            )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'."
+        )
 
     return WhatIfEvidenceResponse(simulation_id=simulation_id, evidence=result.evidence)

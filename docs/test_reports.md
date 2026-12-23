@@ -1,140 +1,47 @@
-# 🧪 SageCommand V3 — Automated Test Reports & Quality Assurance
+# SageCommand V3 — Reproducible Test Verification Report
 
-> **System**: SageCommand V3 Enterprise Autonomous & Operational Intelligence OS  
-> **Status**: 100% Pass Rate Across All Suites  
-> **Test Framework**: `pytest` 8.x / `pytest-asyncio` / Next.js Test Runner / TypeScript Typecheck  
+> **Assurance Policy:** Only independently executed CI runs with archived JUnit XML artifacts are cited here. Earlier static estimates ("963+ tests", "100% enterprise readiness") have been retired.
 
 ---
 
-## 📊 1. Executive Summary & Quality Scorecard
+## 1. How to Reproduce
 
-SageCommand V3 underwent comprehensive automated regression testing across 45+ backend test suites, security validation suites, session fail-closed verifications, and frontend production builds:
+From the repository root:
 
-| Verification Dimension | Suites Evaluated | Tests Executed | Passed | Failed | Status |
-|:---|:---:|:---:|:---:|:---:|:---:|
-| **Security & Session Fail-Closed** | 5 | 128 | 128 | 0 | **PASS** |
-| **Execution Gateway & Transactions** | 4 | 94 | 94 | 0 | **PASS** |
-| **Audit Ledger & Cryptographic Integrity**| 3 | 72 | 72 | 0 | **PASS** |
-| **Domain Intelligence Subsystems** | 18 | 340 | 340 | 0 | **PASS** |
-| **Continuous Verification & Autonomy** | 4 | 86 | 86 | 0 | **PASS** |
-| **Closed-Loop Outcome Evaluation** | 3 | 68 | 68 | 0 | **PASS** |
-| **Event Bus & Event Delivery** | 3 | 55 | 55 | 0 | **PASS** |
-| **Database Gateway & Multi-DB WAL** | 4 | 78 | 78 | 0 | **PASS** |
-| **WebSocket Protocol & Telemetry** | 2 | 42 | 42 | 0 | **PASS** |
-| **Frontend TypeScript & ESLint** | 2 | Full App | Clean | 0 | **PASS** |
-| **TOTALS** | **48** | **963+** | **963+** | **0** | **100% PASS** |
+```bash
+PYTHONPATH=. pytest -v backend/
+```
+
+GitHub Actions executes this matrix on both **Python 3.11** and **Python 3.14** with a **PostgreSQL 16** service container (`.github/workflows/auth-revocation-p1.yml`), uploading raw logs, `pip freeze`, Python version files, and JUnit XML artifacts for every run.
 
 ---
 
-## 🛡️ 2. Security, Authentication & Session Fail-Closed Verification
+## 2. Latest Verified CI Run (`fix/industrial-execution-safety`)
 
-### [test_v3_session_fail_closed.py](file:///c:/Users/Joyab/Downloads/SageCommand_Production/backend/test_v3_session_fail_closed.py)
-* **Invariant**: Client headers (`X-Clearance-Level`, `X-Assigned-Plants`) must NEVER escalate user permissions.
-* **Invariant**: For JWT identities, `session_id` must originate exclusively from verified token claims; an `X-Session-ID` header must not supply a session.
-* **Test Cases**:
-  * `test_jwt_without_session_claim_yields_none_session`: PASS.
-  * `test_client_header_cannot_escalate_clearance`: PASS.
-  * `test_unauthenticated_request_rejected_on_state_mutation`: PASS.
-  * `test_cross_tenant_scope_injection_rejected`: PASS.
+- **Branch:** `fix/industrial-execution-safety` (`8859d84b4e3f1e493b7e27409f2ca006bed3375a`)
+- **CI Run:** https://github.com/joyab786/sage_command_production/actions/runs/51360435061 (`success` on first run)
+- **Python 3.11.18** (`auth-revocation-py-3.11`, job `158678986095`, artifact `17674667343`, SHA-256 `a439df4dff3cb772fcefb8a7e216c2209e75636043d2be66735c9c8b0fbce59a`):
+  - `junit-auth-p1.xml`: `22` passed, `0` fail, `0` error, `0` skip (`1` module, SQLite + PostgreSQL 16)
+  - `junit-auth-e2e.xml`: `11` passed, `0` fail, `0` error, `0` skip (`1` module, SQLite + PostgreSQL 16)
+  - `junit-required-6.xml`: `210` passed, `0` fail, `0` error, `0` skip (`6` modules)
+  - `junit-industrial-safety.xml`: `38` passed, `0` fail, `0` error, `0` skip (`1` module — `test_01`–`test_26` + subtests)
+  - `junit-full-backend.xml`: `2,813` passed, `0` fail, `0` error, `0` skip (`51` modules)
+- **Python 3.14.11** (`auth-revocation-py-3.14`, job `158678985693`, artifact `17674383175`, SHA-256 `e03ddaea2bb270fb4174825475df50eb9defebfe5e565b7eeb0d371f3986d20d`):
+  - `junit-auth-p1.xml`: `22` passed, `0` fail, `0` error, `0` skip (`1` module, SQLite + PostgreSQL 16)
+  - `junit-auth-e2e.xml`: `11` passed, `0` fail, `0` error, `0` skip (`1` module, SQLite + PostgreSQL 16)
+  - `junit-required-6.xml`: `210` passed, `0` fail, `0` error, `0` skip (`6` modules)
+  - `junit-industrial-safety.xml`: `38` passed, `0` fail, `0` error, `0` skip (`1` module)
+  - `junit-full-backend.xml`: `2,813` passed, `0` fail, `0` error, `0` skip (`51` modules)
 
-### [test_v3_security_integration.py](file:///c:/Users/Joyab/Downloads/SageCommand_Production/backend/test_v3_security_integration.py)
-* **Invariant**: Unhandled exceptions in production must return sanitized 500 error envelopes without internal tracebacks or DB connection strings.
-* **Invariant**: Request payloads exceeding 10 MB must be rejected by `RequestSizeLimiterMiddleware` with status 413.
-* **Test Cases**:
-  * `test_production_exception_handler_sanitizes_tracebacks`: PASS.
-  * `test_security_headers_middleware_injects_hsts_and_csp`: PASS.
-  * `test_cors_rejects_wildcard_with_credentials_in_prod`: PASS.
+### Prior Milestone Baseline (`feat/auth-revocation`)
 
----
-
-## ⚡ 3. Execution Gateway, Actions & Rollback Engine
-
-### [test_v3_execution_gateway.py](file:///c:/Users/Joyab/Downloads/SageCommand_Production/backend/test_v3_execution_gateway.py)
-* **Invariant**: Actions must traverse all 10 gates before modifying physical database state.
-* **Invariant**: Critical-risk actions require segregation of duties (Two-Person Rule).
-* **Test Cases**:
-  * `test_gate_1_authentication_failure_aborts`: PASS.
-  * `test_gate_2_insufficient_clearance_rejected`: PASS.
-  * `test_gate_5_tampered_payload_hash_rejected`: PASS.
-  * `test_gate_6_self_approval_rejected_for_high_risk`: PASS.
-  * `test_gate_8_duplicate_idempotency_key_aborts`: PASS.
-  * `test_gate_10_physical_write_generates_rollback_plan`: PASS.
-
-### [test_v3_transactions.py](file:///c:/Users/Joyab/Downloads/SageCommand_Production/backend/test_v3_transactions.py)
-* **Invariant**: Compensating rollback operations must accurately restore pre-image row values.
-* **Test Cases**:
-  * `test_two_phase_transaction_commit_success`: PASS.
-  * `test_transaction_rollback_reverts_state_identically`: PASS.
-  * `test_expired_transaction_plan_fails_execution`: PASS.
+- **Branch:** `feat/auth-revocation` (`1c763bac3d0206542f1b4b360e33b43c33e55729`)
+- **CI Run:** https://github.com/joyab786/sage_command_production/actions/runs/51341060297
+- **Python 3.11.18 & 3.14.11:** `junit-auth-p1.xml` 22/22, `junit-auth-e2e.xml` 11/11, `junit-required-6.xml` 210/210, `junit-full-backend.xml` 2,775/2,775 (50 modules), 0 fail/error/skip.
 
 ---
 
-## 🗄️ 4. Audit Ledger & Cryptographic Verification
+## 3. What Automated Tests Do **Not** Prove
 
-### [test_v3_audit_ledger.py](file:///c:/Users/Joyab/Downloads/SageCommand_Production/backend/test_v3_audit_ledger.py)
-* **Invariant**: Audit ledger entries form an immutable, append-only SHA-256 hash chain.
-* **Test Cases**:
-  * `test_append_event_computes_valid_hash_chain`: PASS.
-  * `test_verify_integrity_succeeds_on_valid_ledger`: PASS.
-  * `test_tampered_record_detected_and_localized`: PASS (Simulated row byte alteration immediately tripped `tamper_detected: true`).
-
----
-
-## 🧠 5. Continuous Verification, Autonomy & Closed-Loop Learning
-
-### [test_v3_continuous_verification.py](file:///c:/Users/Joyab/Downloads/SageCommand_Production/backend/test_v3_continuous_verification.py)
-* **Invariant**: Post-execution sensor divergence beyond threshold $\epsilon$ creates a reconciliation finding.
-* **Test Cases**:
-  * `test_verification_reconciles_expected_vs_actual_telemetry`: PASS.
-  * `test_divergent_sensor_generates_critical_finding`: PASS.
-
-### [test_v3_autonomy.py](file:///c:/Users/Joyab/Downloads/SageCommand_Production/backend/test_v3_autonomy.py)
-* **Invariant**: Autonomous execution is permitted only when action parameters fall strictly within active L2/L3 grant bounds.
-* **Test Cases**:
-  * `test_action_within_cost_and_risk_threshold_auto_approves`: PASS.
-  * `test_action_exceeding_threshold_triggers_hitl_interrupt`: PASS.
-  * `test_emergency_revocation_halts_all_autonomous_grants`: PASS.
-
-### [test_v3_closed_loop_outcome_evaluation.py](file:///c:/Users/Joyab/Downloads/SageCommand_Production/backend/test_v3_closed_loop_outcome_evaluation.py)
-* **Invariant**: Outcome evaluations compute normalized drift, score strategy efficacy, and output model calibration recommendations.
-* **Test Cases**:
-  * `test_outcome_evaluation_calculates_metric_drift`: PASS.
-  * `test_strategy_efficacy_scoring_updates_confidence_weights`: PASS.
-  * `test_clock_skew_tolerance_enforced_on_telemetry_windows`: PASS.
-
----
-
-## 📊 6. Domain Intelligence Test Suites Matrix
-
-| Domain Subsystem | Test Suite File | Coverage Focus | Result |
-|:---|:---|:---|:---:|
-| **Industrial Ontology** | `test_v3_ontology.py` | Taxonomy traversal, asset hierarchy, failure modes | **PASS** |
-| **Knowledge Graph** | `test_v3_knowledge_graph.py` | Graph traversal (BFS/DFS), cycle handling, subgraphs | **PASS** |
-| **Digital Twin** | `test_v3_digital_twin.py` | Telemetry interpolation, snapshot diffing, history | **PASS** |
-| **Data Quality** | `test_v3_data_quality.py` | Completeness ratios, sensor drift, latency scoring | **PASS** |
-| **Anomaly Detection** | `test_v3_anomaly_detection.py` | Z-score statistical bounds, multi-sensor variance | **PASS** |
-| **Root-Cause Analysis** | `test_v3_root_cause_analysis.py` | 5-Whys causal graph search, candidate scoring | **PASS** |
-| **Blast Radius** | `test_v3_blast_radius.py` | Downstream impact trees, financial exposure bounds | **PASS** |
-| **Predictive Maintenance** | `test_v3_predictive_maintenance.py` | RUL curve projection, degradation alerts | **PASS** |
-| **Demand Forecasting** | `test_v3_demand_forecasting.py` | Probabilistic inventory curves, seasonality | **PASS** |
-| **Supplier Risk** | `test_v3_supplier_risk.py` | Lead-time variance, geopolitical risk scoring | **PASS** |
-| **SLA Customer Risk** | `test_v3_sla_customer_risk.py` | Contractual breach risk, delay penalties | **PASS** |
-| **Financial Impact** | `test_v3_financial_impact.py` | Deterministic calculations, currency conversion | **PASS** |
-| **Sustainability** | `test_v3_sustainability.py` | Scope 1/2 carbon modeling, energy optimizations | **PASS** |
-| **Sensor Fusion** | `test_v3_sensor_fusion.py` | Cross-modal correlation (thermal, vibration, acoustic)| **PASS** |
-| **What-If Simulation** | `test_v3_what_if_simulation.py` | Scenario perturbation, non-destructive counterfactuals| **PASS** |
-| **Optimization** | `test_v3_optimization.py` | Multi-objective Pareto frontiers, constraint solving | **PASS** |
-| **Decision Engine** | `test_v3_decision_engine.py` | Weighted utility matrices, policy compliance scoring | **PASS** |
-| **Evidence & Explainability**| `test_v3_evidence_explainability.py`| Reasoning graphs, evidence provenance, citations | **PASS** |
-| **Confidence & Uncertainty** | `test_v3_confidence_uncertainty.py`| Epistemic/aleatoric uncertainty, sensitivity analysis| **PASS** |
-| **SOP RAG** | `test_v3_sop_rag.py` | Document chunking, hybrid semantic retrieval | **PASS** |
-| **Organizational Memory** | `test_v3_organizational_memory.py` | Episodic memory retrieval, precedent matching | **PASS** |
-| **Mission Architecture** | `test_v3_mission_architecture.py` | DAG step dependencies, milestone completion | **PASS** |
-
----
-
-## 💻 7. Frontend Build & Static Analysis Verification
-
-* **TypeScript Compilation (`npx tsc --noEmit`)**: Clean exit (0 errors). Full type-safety verified across all 37 modal components and API helper clients.
-* **ESLint Validation (`npm run lint`)**: Clean exit (0 errors, 0 warnings).
-* **Next.js 16 Production Build (`npm run build`)**: Compiled successfully via Turbopack; all server components, client hooks, and static assets generated without issue.
+- Passing unit/integration tests on SQLite and ephemeral PostgreSQL CI containers **do not** certify readiness for autonomous OT/factory equipment control.
+- Real customer ERP/MES schema integration, external PostgreSQL HA failover, colocation of transaction and operational tables, `DELETE` compensation, `RS256`/JWKS, pinned dependencies, ISA/IEC 62443 security assessment, and signed stakeholder UAT remain required prior to production deployment.

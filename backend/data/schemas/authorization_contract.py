@@ -89,16 +89,23 @@ class Role(BaseModel):
 
 
 class UserIdentity(BaseModel):
-    """Rich authorization identity model carrying RBAC and ABAC attributes."""
+    """Rich authorization identity model carrying RBAC and ABAC attributes.
+
+    Defaults are strictly fail-closed / least-privilege:
+    - Empty tenant/workspace deny scoped access.
+    - PENDING status denies authorization until explicitly ACTIVE.
+    - Empty roles grant zero permissions.
+    - Empty assigned_plants grants zero plant access (never wildcard '*').
+    """
     user_id: str = Field(..., description="Unique user identifier")
-    tenant_id: str = Field(default="tenant_default", description="Authoritative tenant identifier")
-    workspace_id: str = Field(default="workspace_default", description="Authoritative workspace identifier")
+    tenant_id: str = Field(default="", description="Authoritative tenant identifier")
+    workspace_id: str = Field(default="", description="Authoritative workspace identifier")
     session_id: Optional[str] = Field(default=None, description="Optional session correlation identifier")
-    status: UserStatus = Field(default=UserStatus.ACTIVE, description="Account lifecycle status")
+    status: UserStatus = Field(default=UserStatus.PENDING, description="Account lifecycle status")
     roles: List[str] = Field(default_factory=list, description="List of role IDs assigned to user")
     assigned_plants: Optional[List[str]] = Field(
-        default_factory=lambda: ["*"],
-        description="Assigned plant identifiers or '*' for all plants"
+        default_factory=list,
+        description="Explicitly assigned plant identifiers or authorized '*' for all plants; empty denies plant access"
     )
     clearance_level: int = Field(
         default=1,

@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 logger = logging.getLogger("sop_rag_routes")
 
 try:
-    from core.auth import Identity, get_current_identity, require_permission
+    from core.auth import Identity, get_current_identity, require_permission, get_authorized_plants, is_plant_authorized
     from core.config import SAGE_SOP_MAX_RETRIEVAL_RESULTS
     from data.schemas.sop_rag_contract import (
         SOPDocument,
@@ -44,8 +44,14 @@ try:
     from repositories.sop_rag_repository import (
         sop_rag_repository,
     )
+    from services.authorization_service import authorization_service
+    from data.schemas.authorization_contract import (
+        AuthorizationContext,
+        AuthorizationScope,
+        AuthzDecisionEffect,
+    )
 except (ImportError, ModuleNotFoundError):
-    from backend.core.auth import Identity, get_current_identity, require_permission
+    from backend.core.auth import Identity, get_current_identity, require_permission, get_authorized_plants, is_plant_authorized
     from backend.core.config import SAGE_SOP_MAX_RETRIEVAL_RESULTS
     from backend.data.schemas.sop_rag_contract import (
         SOPDocument,
@@ -70,6 +76,12 @@ except (ImportError, ModuleNotFoundError):
     )
     from backend.repositories.sop_rag_repository import (
         sop_rag_repository,
+    )
+    from backend.services.authorization_service import authorization_service
+    from backend.data.schemas.authorization_contract import (
+        AuthorizationContext,
+        AuthorizationScope,
+        AuthzDecisionEffect,
     )
 
 router = APIRouter(
@@ -101,25 +113,45 @@ async def ingest_sop_document(
         )
 
     # Plant scope enforcement
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if request.plant_id and request.plant_id not in user.assigned_plants:
+    has_wc, allowed_plants = get_authorized_plants(user)
+    if request.plant_id:
+        if not is_plant_authorized(user, request.plant_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Plant boundary violation: user not authorized for plant '{request.plant_id}'.",
             )
+    elif not has_wc and not allowed_plants:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Plant boundary violation: caller has no assigned plants.",
+        )
 
     try:
         actor_id = getattr(user, "user_id", None) or getattr(user, "sub", "system")
         clearance = getattr(user, "clearance_level", 1)
-        user_permissions = getattr(user, "permissions", [])
-        is_admin = "sop_rag.admin" in user_permissions
+        # Resolve sop_rag.admin from authoritative server-side RBAC/ABAC evaluation
+        # (never trust Identity.permissions, which is always [] for JWT tokens).
+        admin_decision = authorization_service.evaluate(
+            AuthorizationContext(
+                identity=user.to_user_identity(),
+                required_permission="sop_rag.admin",
+                scope=AuthorizationScope(
+                    tenant_id=user.tenant_id,
+                    workspace_id=user.workspace_id,
+                    session_id=user.session_id,
+                    plant_id=request.plant_id,
+                ),
+            )
+        )
+        is_admin = admin_decision.effect == AuthzDecisionEffect.ALLOW
+        effective_permissions = ["sop_rag.admin"] if is_admin else []
 
         result = sop_rag_service.ingest_document(
             request=request,
             actor_id=actor_id,
             authoritative_tenant_id=user.tenant_id,
             clearance_level=clearance,
-            user_permissions=user_permissions,
+            user_permissions=effective_permissions,
             is_admin=is_admin,
         )
         if result.ingestion_status == "FAILED":
@@ -260,7 +292,26 @@ async def update_document_lifecycle(
     """
     try:
         actor_id = getattr(user, "user_id", None) or getattr(user, "sub", "system")
-        user_permissions = getattr(user, "permissions", [])
+        # Resolve sop_rag.admin via centralized authoritative RBAC/ABAC evaluation
+        # so legitimate JWT PLANT_MANAGER/ADMINISTRATOR identities succeed and
+        # client-supplied/stale Identity.permissions lists are never trusted.
+        admin_decision = authorization_service.evaluate(
+            AuthorizationContext(
+                identity=user.to_user_identity(),
+                required_permission="sop_rag.admin",
+                scope=AuthorizationScope(
+                    tenant_id=user.tenant_id,
+                    workspace_id=user.workspace_id,
+                    session_id=user.session_id,
+                ),
+            )
+        )
+        if admin_decision.effect != AuthzDecisionEffect.ALLOW:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Administrative permission 'sop_rag.admin' required for lifecycle transitions.",
+            )
+        effective_permissions = ["sop_rag.admin"]
         user_roles = getattr(user, "roles", [])
 
         result = sop_rag_service.transition_lifecycle(
@@ -269,7 +320,7 @@ async def update_document_lifecycle(
             version=version,
             new_status=new_status,
             actor_id=actor_id,
-            user_permissions=user_permissions,
+            user_permissions=effective_permissions,
             user_roles=user_roles,
         )
         return result
@@ -317,12 +368,18 @@ async def retrieve_passages(
             detail="Tenant boundary violation: cannot query a different tenant partition.",
         )
 
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if request.plant_id and request.plant_id not in user.assigned_plants:
+    has_wc, allowed_plants = get_authorized_plants(user)
+    if request.plant_id:
+        if not is_plant_authorized(user, request.plant_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Plant boundary violation: user not authorized for plant '{request.plant_id}'.",
             )
+    elif not has_wc and not allowed_plants:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Plant boundary violation: caller has no assigned plants.",
+        )
 
     try:
         actor_id = getattr(user, "user_id", None) or getattr(user, "sub", "system")
@@ -372,12 +429,18 @@ async def query_rag_answer(
             detail="Tenant boundary violation: cannot query a different tenant partition.",
         )
 
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if request.plant_id and request.plant_id not in user.assigned_plants:
+    has_wc, allowed_plants = get_authorized_plants(user)
+    if request.plant_id:
+        if not is_plant_authorized(user, request.plant_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Plant boundary violation: user not authorized for plant '{request.plant_id}'.",
             )
+    elif not has_wc and not allowed_plants:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Plant boundary violation: caller has no assigned plants.",
+        )
 
     try:
         actor_id = getattr(user, "user_id", None) or getattr(user, "sub", "system")

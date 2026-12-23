@@ -71,8 +71,13 @@ class AnomalyDetectionService:
         for baseline in baselines:
             baselines_evaluated += 1
             
-            # Fetch observations from Digital Twin (mocked extraction for demo purposes)
-            twin = self._dt_svc.get_twin_entity(identity.tenant_id, baseline.entity_id)
+            # Fetch observations from Digital Twin scoped strictly to caller identity
+            twin = self._dt_svc.get_twin_entity(
+                identity.tenant_id,
+                baseline.entity_id,
+                workspace_id=identity.workspace_id,
+                identity=identity,
+            )
             if not twin or not twin.current_state:
                 continue
                 

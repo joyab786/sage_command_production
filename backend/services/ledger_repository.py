@@ -210,8 +210,10 @@ class SQLiteAuditLedgerRepository(AuditLedgerRepository):
     def append(self, event: LedgerEvent) -> LedgerEvent:
         """
         Appends event to ledger.
-        Enforces idempotency: if event_id exists, returns existing record.
+        Enforces non-empty tenant_id and idempotency within tenant partition.
         """
+        if not event.tenant_id or not event.tenant_id.strip():
+            raise ValueError("Non-empty tenant_id is required to append a ledger event.")
         with self._lock:
             conn = self._get_connection()
             try:
@@ -297,6 +299,8 @@ class SQLiteAuditLedgerRepository(AuditLedgerRepository):
 
     def get_by_id(self, event_id: str, tenant_id: str) -> Optional[LedgerEvent]:
         """Retrieves a single event strictly scoped to the caller's tenant."""
+        if not tenant_id or not tenant_id.strip():
+            return None
         with self._lock:
             conn = self._get_connection()
             try:
@@ -319,6 +323,8 @@ class SQLiteAuditLedgerRepository(AuditLedgerRepository):
         Executes parameterized multi-attribute search within tenant boundaries.
         Enforces safe bounds (max limit 100).
         """
+        if not tenant_id or not tenant_id.strip():
+            return [], 0
         safe_limit = max(1, min(limit, 100))
         safe_offset = max(0, offset)
 
@@ -406,6 +412,8 @@ class SQLiteAuditLedgerRepository(AuditLedgerRepository):
         limit: int = 50
     ) -> List[LedgerEvent]:
         """Reconstructs ordered chronological timeline of correlated events."""
+        if not tenant_id or not tenant_id.strip():
+            return []
         safe_limit = max(1, min(limit, 100))
         query_clauses = ["tenant_id = ?"]
         params: List[Any] = [tenant_id]
@@ -449,6 +457,8 @@ class SQLiteAuditLedgerRepository(AuditLedgerRepository):
 
     def get_decision_events(self, action_id: str, tenant_id: str) -> List[LedgerEvent]:
         """Retrieves all events directly associated with an action decision lifecycle."""
+        if not tenant_id or not tenant_id.strip():
+            return []
         with self._lock:
             conn = self._get_connection()
             try:

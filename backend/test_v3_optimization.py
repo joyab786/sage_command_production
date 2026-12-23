@@ -1526,8 +1526,11 @@ class TestOptimizationAPI:
         app.dependency_overrides[get_current_identity] = lambda: Identity(
             user_id="analyst_01",
             tenant_id="tenant_default",
+            workspace_id="workspace_default",
             roles=["ANALYST"],
             permissions=["optimization.analyze"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         try:
             payload = {
@@ -1569,8 +1572,11 @@ class TestOptimizationAPI:
         app.dependency_overrides[get_current_identity] = lambda: Identity(
             user_id="analyst_01",
             tenant_id="tenant_authorized",
+            workspace_id="workspace_default",
             roles=["ANALYST"],
             permissions=["optimization.analyze"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         try:
             payload = {
@@ -1591,8 +1597,11 @@ class TestOptimizationAPI:
         app.dependency_overrides[get_current_identity] = lambda: Identity(
             user_id="viewer_01",
             tenant_id="tenant_alpha",
+            workspace_id="ws_01",
             roles=["ANALYST"],
             permissions=["optimization.read"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         try:
             req = OptimizationAnalyzeRequest(
@@ -1616,8 +1625,11 @@ class TestOptimizationAPI:
         app.dependency_overrides[get_current_identity] = lambda: Identity(
             user_id="viewer_01",
             tenant_id="tenant_alpha",
+            workspace_id="ws_01",
             roles=["ANALYST"],
             permissions=["optimization.read"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         try:
             req = OptimizationAnalyzeRequest(
@@ -1641,8 +1653,11 @@ class TestOptimizationAPI:
         app.dependency_overrides[get_current_identity] = lambda: Identity(
             user_id="viewer_01",
             tenant_id="tenant_alpha",
+            workspace_id="ws_01",
             roles=["ANALYST"],
             permissions=["optimization.read"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         try:
             req = OptimizationAnalyzeRequest(
@@ -1666,8 +1681,11 @@ class TestOptimizationAPI:
         app.dependency_overrides[get_current_identity] = lambda: Identity(
             user_id="viewer_01",
             tenant_id="tenant_alpha",
+            workspace_id="ws_01",
             roles=["ANALYST"],
             permissions=["optimization.read"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         try:
             req = OptimizationAnalyzeRequest(
@@ -1691,8 +1709,11 @@ class TestOptimizationAPI:
         app.dependency_overrides[get_current_identity] = lambda: Identity(
             user_id="viewer_01",
             tenant_id="tenant_alpha",
+            workspace_id="ws_01",
             roles=["ANALYST"],
             permissions=["optimization.read"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         try:
             res = client.get("/api/v3/optimization?limit=10")
@@ -1707,9 +1728,11 @@ class TestOptimizationAPI:
         app.dependency_overrides[get_current_identity] = lambda: Identity(
             user_id="operator_plant1",
             tenant_id="tenant_default",
+            workspace_id="workspace_default",
             assigned_plants=["PLANT_1"],
             roles=["ANALYST"],
             permissions=["optimization.analyze"],
+            status="ACTIVE",
         )
         try:
             payload = {

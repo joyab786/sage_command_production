@@ -139,6 +139,8 @@ class OutcomeLearningEventHandler:
             ],
             assigned_plants=[event.plant_id],
             clearance_level=3,
+            status="ACTIVE",
+            authentication_method="internal_service",
             is_server_authoritative=True,
         )
 

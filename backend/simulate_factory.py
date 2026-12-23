@@ -6,10 +6,21 @@ import asyncio
 import os
 from typing import Dict, Any
 
+try:
+    from core import config as cfg
+except (ImportError, ModuleNotFoundError):
+    from backend.core import config as cfg
+
 DB_PATH = "./dynamic_datacore.sqlite"
 
+
+def _assert_simulator_allowed() -> None:
+    if cfg.IS_PRODUCTION:
+        raise RuntimeError("Factory simulator is strictly prohibited in production (SAGE_ENV=production).")
+
 def init_simulator_db(db_path: str = DB_PATH):
-    """Ensures dynamic_datacore.sqlite exists with seeded inventory and shipments tables."""
+    """Ensures dynamic_datacore.sqlite exists with seeded inventory and shipments tables (non-production only)."""
+    _assert_simulator_allowed()
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
     
@@ -68,7 +79,8 @@ def init_simulator_db(db_path: str = DB_PATH):
     conn.close()
 
 def inject_random_anomaly(db_path: str = DB_PATH) -> Dict[str, Any]:
-    """Randomly injects an inventory depletion, shipment delay, or pricing anomaly into SQLite."""
+    """Randomly injects an inventory depletion, shipment delay, or pricing anomaly into SQLite (non-production only)."""
+    _assert_simulator_allowed()
     init_simulator_db(db_path)
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
@@ -133,8 +145,12 @@ def inject_random_anomaly(db_path: str = DB_PATH) -> Dict[str, Any]:
 async def run_factory_simulation_loop(interval_seconds: int = 40):
     """
     Background asynchronous loop running on `interval_seconds` cycle.
-    Injects a live anomaly into the datacore database automatically.
+    Strictly disabled in production and requires explicit SAGE_SIMULATOR_ENABLED=true.
     """
+    _assert_simulator_allowed()
+    if not cfg.SAGE_SIMULATOR_ENABLED:
+        print(" [Factory Simulator] Disabled (SAGE_SIMULATOR_ENABLED is false).")
+        return
     print(f" [Factory Simulator] Event-driven anomaly generator active (Cycle: {interval_seconds}s)...")
     init_simulator_db()
     

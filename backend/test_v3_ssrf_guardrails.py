@@ -70,10 +70,11 @@ class TestV3SSRFGuardrails(unittest.TestCase):
             "Authorization": "Bearer manager_token"
         }
 
-    def _make_jwt(self, user_id="mgr_ssrf_001", tenant_id="tenant_ssrf_test", roles=None, session_id="session_ssrf_001"):
+    def _make_jwt(self, user_id="mgr_ssrf_001", tenant_id="tenant_ssrf_test", workspace_id="workspace_default", roles=None, session_id="session_ssrf_001"):
         payload = {
             "sub": user_id,
             "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
             "user_id": user_id,
             "session_id": session_id,
             "roles": roles or ["manager", "operator"],

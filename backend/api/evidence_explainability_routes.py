@@ -21,7 +21,7 @@ from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 try:
-    from core.auth import Identity, require_permission
+    from core.auth import Identity, require_permission, get_authorized_plants, is_plant_authorized
     from data.schemas.evidence_explainability_contract import (
         ExplanationRequest,
         ExplanationResult,
@@ -36,7 +36,7 @@ try:
     from repositories.evidence_explainability_repository import evidence_explainability_repository
     from services.evidence_explainability_service import evidence_explainability_service
 except ModuleNotFoundError:
-    from backend.core.auth import Identity, require_permission
+    from backend.core.auth import Identity, require_permission, get_authorized_plants, is_plant_authorized
     from backend.data.schemas.evidence_explainability_contract import (
         ExplanationRequest,
         ExplanationResult,
@@ -81,11 +81,17 @@ async def explain_target(
         )
 
     # Enforce plant isolation
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if request.plant_id and request.plant_id not in user.assigned_plants:
+    if request.plant_id and not is_plant_authorized(user, request.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{request.plant_id}'.",
+        )
+    if not request.plant_id:
+        has_wc, allowed_plants = get_authorized_plants(user)
+        if not has_wc and not allowed_plants:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: user not authorized for plant '{request.plant_id}'.",
+                detail="Plant boundary violation: caller has no assigned plants.",
             )
 
     try:
@@ -117,11 +123,17 @@ async def validate_evidence_batch(
             detail="Tenant boundary violation: cannot validate evidence across tenant partition.",
         )
 
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if request.plant_id and request.plant_id not in user.assigned_plants:
+    if request.plant_id and not is_plant_authorized(user, request.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{request.plant_id}'.",
+        )
+    if not request.plant_id:
+        has_wc, allowed_plants = get_authorized_plants(user)
+        if not has_wc and not allowed_plants:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: user not authorized for plant '{request.plant_id}'.",
+                detail="Plant boundary violation: caller has no assigned plants.",
             )
 
     try:
@@ -152,12 +164,11 @@ async def get_explanation(
             detail=f"Explanation '{explanation_id}' not found.",
         )
 
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if result.plant_id and result.plant_id not in user.assigned_plants:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
-            )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
+        )
 
     return result
 
@@ -179,12 +190,11 @@ async def get_explanation_lineage(
             detail=f"Explanation '{explanation_id}' not found.",
         )
 
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if result.plant_id and result.plant_id not in user.assigned_plants:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
-            )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
+        )
 
     lineage = evidence_explainability_repository.get_lineage(explanation_id, user.tenant_id)
     if not lineage:
@@ -213,12 +223,11 @@ async def get_explanation_evidence(
             detail=f"Explanation '{explanation_id}' not found.",
         )
 
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if result.plant_id and result.plant_id not in user.assigned_plants:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
-            )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
+        )
 
     return ExplanationEvidenceResponse(
         explanation_id=explanation_id,
@@ -245,12 +254,11 @@ async def get_explanation_audit(
             detail=f"Explanation '{explanation_id}' not found.",
         )
 
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if result.plant_id and result.plant_id not in user.assigned_plants:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
-            )
+    if result.plant_id and not is_plant_authorized(user, result.plant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Plant boundary violation: user not authorized for plant '{result.plant_id}'.",
+        )
 
     audit_records = evidence_explainability_repository.get_audit_history(explanation_id, user.tenant_id)
     return ExplanationAuditResponse(explanation_id=explanation_id, audit_records=audit_records)
@@ -270,15 +278,37 @@ async def list_explanations(
     user: Identity = Depends(require_permission("evidence_explainability.read")),
 ):
     """Lists historical explanations for caller's tenant with pagination and optional filters."""
-    effective_plant_id = plant_id
-    if user.assigned_plants and "*" not in user.assigned_plants:
-        if plant_id and plant_id not in user.assigned_plants:
+    has_wc, allowed_plants = get_authorized_plants(user)
+    if plant_id:
+        if not is_plant_authorized(user, plant_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Plant boundary violation: user not authorized for plant '{plant_id}'.",
             )
-        if not plant_id and len(user.assigned_plants) == 1:
-            effective_plant_id = user.assigned_plants[0]
+        effective_plant_id = plant_id
+    elif has_wc:
+        effective_plant_id = None
+    elif not allowed_plants:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Plant boundary violation: caller has no assigned plants.",
+        )
+    elif len(allowed_plants) == 1:
+        effective_plant_id = allowed_plants[0]
+    else:
+        items = []
+        for p in allowed_plants:
+            items.extend(
+                evidence_explainability_repository.list_explanations(
+                    tenant_id=user.tenant_id,
+                    workspace_id=workspace_id,
+                    plant_id=p,
+                    target_type=target_type,
+                    limit=limit + offset,
+                    offset=0,
+                )
+            )
+        return ExplanationListResponse(items=items[offset : offset + limit], total_count=len(items))
 
     items = evidence_explainability_repository.list_explanations(
         tenant_id=user.tenant_id,

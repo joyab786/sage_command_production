@@ -264,10 +264,14 @@ class PolicyStore:
     def __init__(self, db_path: str = MEMORY_DB_PATH):
         self._lock = threading.RLock()
         self._db_path = db_path
-        self._mem_conn = sqlite3.connect(":memory:", check_same_thread=False) if db_path == ":memory:" else None
+        self._mem_conn = (
+            sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
+            if db_path == ":memory:"
+            else None
+        )
         if self._mem_conn:
             self._mem_conn.row_factory = sqlite3.Row
-        # Cache keyed by "policy_id:version"
+        # Cache keyed by "policy_id:version" (never sole ownership authority)
         self._policies: Dict[str, Policy] = OrderedDict()
         self._init_db()
         self._load_all_active()
@@ -275,59 +279,112 @@ class PolicyStore:
     def _get_connection(self) -> sqlite3.Connection:
         if self._mem_conn:
             return self._mem_conn
-        conn = sqlite3.connect(self._db_path, timeout=10.0)
+        conn = sqlite3.connect(self._db_path, timeout=15.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=15000")
+        return conn
+
+    def _get_tx_connection(self) -> sqlite3.Connection:
+        """Returns an autocommit SQLite connection for explicit BEGIN IMMEDIATE transactions."""
+        if self._mem_conn:
+            return self._mem_conn
+        conn = sqlite3.connect(self._db_path, timeout=15.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=15000")
         return conn
 
     def _close_connection(self, conn: sqlite3.Connection):
-        if conn != self._mem_conn:
+        if conn is not self._mem_conn:
             conn.close()
+
+    @staticmethod
+    def _extract_scope_owner(scope: Optional[Dict[str, Any]]) -> Tuple[str, str]:
+        raw = scope if isinstance(scope, dict) else {}
+        tenant = (raw.get("tenant_id") or "").strip() if isinstance(raw.get("tenant_id"), str) else ""
+        workspace = (raw.get("workspace_id") or "").strip() if isinstance(raw.get("workspace_id"), str) else ""
+        return tenant, workspace
+
+    @staticmethod
+    def _validate_policy_ownership(
+        policy_id: str,
+        policy_version: str,
+        existing_tenant: str,
+        existing_ws: str,
+        incoming_tenant: str,
+        incoming_ws: str,
+    ) -> None:
+        # Global policies cannot be overwritten by tenant- or workspace-scoped definitions
+        if not existing_tenant:
+            if incoming_tenant or incoming_ws:
+                raise PermissionError(
+                    f"Cannot overwrite global system policy '{policy_id}:{policy_version}' with scoped policy."
+                )
+            return
+        # Tenant-scoped policies cannot be overwritten by another tenant (or cleared to global)
+        if existing_tenant != incoming_tenant:
+            raise PermissionError(
+                f"Cannot overwrite policy '{policy_id}:{policy_version}' belonging to another tenant."
+            )
+        # Prevent cross-workspace overwrites and workspace<->tenant scope hijacking
+        if existing_ws != incoming_ws:
+            raise PermissionError(
+                f"Cannot overwrite policy '{policy_id}:{policy_version}' belonging to a different workspace scope."
+            )
 
     def _init_db(self):
         """Initializes tables for policies and decisions."""
         with self._lock:
-            conn = self._get_connection()
+            conn = self._get_tx_connection()
             try:
-                with conn:
-                    conn.execute("""
-                        CREATE TABLE IF NOT EXISTS policies_v3 (
-                            policy_id TEXT NOT NULL,
-                            policy_version TEXT NOT NULL,
-                            name TEXT NOT NULL,
-                            description TEXT NOT NULL,
-                            status TEXT NOT NULL,
-                            priority INTEGER NOT NULL,
-                            scope_json TEXT NOT NULL,
-                            rules_json TEXT NOT NULL,
-                            policy_hash TEXT NOT NULL,
-                            created_at TEXT NOT NULL,
-                            updated_at TEXT NOT NULL,
-                            created_by TEXT NOT NULL,
-                            PRIMARY KEY (policy_id, policy_version)
-                        )
-                    """)
-                    conn.execute("CREATE INDEX IF NOT EXISTS idx_policies_status ON policies_v3(status)")
-                    conn.execute("CREATE INDEX IF NOT EXISTS idx_policies_priority ON policies_v3(priority DESC)")
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS policies_v3 (
+                        policy_id TEXT NOT NULL,
+                        policy_version TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        priority INTEGER NOT NULL,
+                        scope_json TEXT NOT NULL,
+                        rules_json TEXT NOT NULL,
+                        policy_hash TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        created_by TEXT NOT NULL,
+                        PRIMARY KEY (policy_id, policy_version)
+                    )
+                """)
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_policies_status ON policies_v3(status)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_policies_priority ON policies_v3(priority DESC)")
 
-                    conn.execute("""
-                        CREATE TABLE IF NOT EXISTS policy_decisions_v3 (
-                            decision_id TEXT PRIMARY KEY,
-                            action_id TEXT NOT NULL,
-                            decision TEXT NOT NULL,
-                            policy_id TEXT,
-                            policy_version TEXT,
-                            tenant_id TEXT NOT NULL,
-                            reason_codes_json TEXT NOT NULL,
-                            explanation TEXT NOT NULL,
-                            risk_level TEXT NOT NULL,
-                            requires_approval INTEGER NOT NULL,
-                            decision_hash TEXT NOT NULL,
-                            evaluated_at TEXT NOT NULL,
-                            full_decision_json TEXT NOT NULL
-                        )
-                    """)
-                    conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_action ON policy_decisions_v3(action_id)")
-                    conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_tenant ON policy_decisions_v3(tenant_id)")
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS policy_decisions_v3 (
+                        decision_id TEXT PRIMARY KEY,
+                        action_id TEXT NOT NULL,
+                        decision TEXT NOT NULL,
+                        policy_id TEXT,
+                        policy_version TEXT,
+                        tenant_id TEXT NOT NULL,
+                        reason_codes_json TEXT NOT NULL,
+                        explanation TEXT NOT NULL,
+                        risk_level TEXT NOT NULL,
+                        requires_approval INTEGER NOT NULL,
+                        decision_hash TEXT NOT NULL,
+                        evaluated_at TEXT NOT NULL,
+                        full_decision_json TEXT NOT NULL
+                    )
+                """)
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_action ON policy_decisions_v3(action_id)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_tenant ON policy_decisions_v3(tenant_id)")
+                conn.execute("COMMIT")
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
             finally:
                 self._close_connection(conn)
 
@@ -366,17 +423,80 @@ class PolicyStore:
         )
 
     def save_policy(self, policy: Policy) -> Policy:
-        """Persists or updates a versioned policy definition."""
+        """Persists or updates a versioned policy definition atomically.
+
+        Enforces global immutability, tenant isolation, and workspace-scoped ownership
+        inside a single BEGIN IMMEDIATE SQLite transaction (multi-worker safe).
+        Never trusts the in-memory cache as sole ownership authority and updates the
+        cache only after the transaction commits.
+        """
         with self._lock:
             key = f"{policy.policy_id}:{policy.policy_version}"
-            policy.policy_hash = policy.compute_hash()
-            self._policies[key] = policy
+            incoming_tenant, incoming_ws = self._extract_scope_owner(policy.scope)
+            if incoming_ws and not incoming_tenant:
+                raise PermissionError(
+                    f"Workspace-scoped policy '{policy.policy_id}:{policy.policy_version}' requires a non-empty tenant_id."
+                )
 
-            conn = self._get_connection()
+            new_hash = policy.compute_hash()
+            new_scope_json = json.dumps(policy.scope)
+            new_rules_json = json.dumps([r.model_dump() for r in policy.rules])
+
+            conn = self._get_tx_connection()
             try:
-                with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT scope_json FROM policies_v3 WHERE policy_id = ? AND policy_version = ?",
+                    (policy.policy_id, policy.policy_version),
+                ).fetchone()
+
+                if row is not None:
+                    existing_scope_json = row["scope_json"]
+                    existing_scope = json.loads(existing_scope_json) if existing_scope_json else {}
+                    existing_tenant, existing_ws = self._extract_scope_owner(existing_scope)
+                    self._validate_policy_ownership(
+                        policy.policy_id,
+                        policy.policy_version,
+                        existing_tenant,
+                        existing_ws,
+                        incoming_tenant,
+                        incoming_ws,
+                    )
+                    cur = conn.execute("""
+                        UPDATE policies_v3 SET
+                            name = ?,
+                            description = ?,
+                            status = ?,
+                            priority = ?,
+                            scope_json = ?,
+                            rules_json = ?,
+                            policy_hash = ?,
+                            created_at = ?,
+                            updated_at = ?,
+                            created_by = ?
+                        WHERE policy_id = ? AND policy_version = ? AND scope_json = ?
+                    """, (
+                        policy.name,
+                        policy.description,
+                        policy.status.value,
+                        policy.priority,
+                        new_scope_json,
+                        new_rules_json,
+                        new_hash,
+                        policy.created_at,
+                        policy.updated_at,
+                        policy.created_by,
+                        policy.policy_id,
+                        policy.policy_version,
+                        existing_scope_json,
+                    ))
+                    if cur.rowcount != 1:
+                        raise PermissionError(
+                            f"Atomic ownership verification failed for policy '{policy.policy_id}:{policy.policy_version}'."
+                        )
+                else:
                     conn.execute("""
-                        INSERT OR REPLACE INTO policies_v3 (
+                        INSERT INTO policies_v3 (
                             policy_id, policy_version, name, description, status,
                             priority, scope_json, rules_json, policy_hash,
                             created_at, updated_at, created_by
@@ -388,47 +508,106 @@ class PolicyStore:
                         policy.description,
                         policy.status.value,
                         policy.priority,
-                        json.dumps(policy.scope),
-                        json.dumps([r.model_dump() for r in policy.rules]),
-                        policy.policy_hash,
+                        new_scope_json,
+                        new_rules_json,
+                        new_hash,
                         policy.created_at,
                         policy.updated_at,
-                        policy.created_by
+                        policy.created_by,
                     ))
+
+                conn.execute("COMMIT")
+            except sqlite3.IntegrityError as exc:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                err_msg = str(exc)
+                if "UNIQUE constraint failed" in err_msg or "PRIMARY KEY constraint failed" in err_msg:
+                    raise PermissionError(
+                        f"Concurrent ownership conflict while saving policy '{policy.policy_id}:{policy.policy_version}'."
+                    ) from exc
+                raise
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
             finally:
                 self._close_connection(conn)
 
+            # Update in-memory state ONLY after durable commit succeeded
+            policy.policy_hash = new_hash
+            self._policies[key] = policy
             return policy
 
     def get_policy(self, policy_id: str, version: Optional[str] = None) -> Optional[Policy]:
-        """Retrieves policy by ID and optional version. Defaults to highest semantic version."""
+        """Retrieves policy by ID and optional version (reads SQLite for file-backed stores)."""
         with self._lock:
-            if version:
-                key = f"{policy_id}:{version}"
-                return self._policies.get(key)
-            
-            # Find matching policies for this ID, sort by version descending
-            matching = [p for p in self._policies.values() if p.policy_id == policy_id]
-            if matching:
-                matching.sort(key=lambda x: x.policy_version, reverse=True)
-                return matching[0]
-            return None
+            if self._mem_conn is not None:
+                if version:
+                    return self._policies.get(f"{policy_id}:{version}")
+                matching = [p for p in self._policies.values() if p.policy_id == policy_id]
+                if matching:
+                    matching.sort(key=lambda x: x.policy_version, reverse=True)
+                    return matching[0]
+                return None
+
+            conn = self._get_connection()
+            try:
+                if version:
+                    row = conn.execute(
+                        "SELECT * FROM policies_v3 WHERE policy_id = ? AND policy_version = ?",
+                        (policy_id, version),
+                    ).fetchone()
+                    if not row:
+                        return None
+                    policy = self._row_to_policy(row)
+                    self._policies[f"{policy.policy_id}:{policy.policy_version}"] = policy
+                    return policy
+
+                rows = conn.execute(
+                    "SELECT * FROM policies_v3 WHERE policy_id = ? ORDER BY policy_version DESC",
+                    (policy_id,),
+                ).fetchall()
+                if not rows:
+                    return None
+                policy = self._row_to_policy(rows[0])
+                self._policies[f"{policy.policy_id}:{policy.policy_version}"] = policy
+                return policy
+            finally:
+                self._close_connection(conn)
 
     def list_policies(
         self,
         tenant_id: Optional[str] = None,
-        active_only: bool = True
+        active_only: bool = True,
+        workspace_id: Optional[str] = None,
     ) -> List[Policy]:
-        """Lists policies filtered by tenant scope and active lifecycle status."""
+        """Lists policies filtered by tenant, workspace, and active lifecycle status."""
         with self._lock:
+            if self._mem_conn is not None:
+                source = list(self._policies.values())
+            else:
+                conn = self._get_connection()
+                try:
+                    rows = conn.execute("SELECT * FROM policies_v3 ORDER BY priority DESC").fetchall()
+                    source = [self._row_to_policy(row) for row in rows]
+                finally:
+                    self._close_connection(conn)
+
             result = []
-            for p in self._policies.values():
+            for p in source:
                 if active_only and p.status != PolicyLifecycle.ACTIVE:
                     continue
-                # Tenant scope filtering: global policies (no tenant_id in scope) or tenant matching
-                p_tenant = p.scope.get("tenant_id")
+                p_tenant, p_ws = self._extract_scope_owner(p.scope)
                 if p_tenant and tenant_id and p_tenant != tenant_id:
                     continue
+                if p_ws and workspace_id is not None:
+                    norm_ws = workspace_id.strip() if isinstance(workspace_id, str) else ""
+                    if not norm_ws or p_ws != norm_ws:
+                        continue
                 result.append(p)
             result.sort(key=lambda x: x.priority, reverse=True)
             return result
@@ -436,30 +615,37 @@ class PolicyStore:
     def save_decision(self, decision: PolicyDecision) -> PolicyDecision:
         """Persists a canonical PolicyDecision for ledger and audit reconstructability."""
         with self._lock:
-            conn = self._get_connection()
+            conn = self._get_tx_connection()
             try:
-                with conn:
-                    conn.execute("""
-                        INSERT OR REPLACE INTO policy_decisions_v3 (
-                            decision_id, action_id, decision, policy_id, policy_version,
-                            tenant_id, reason_codes_json, explanation, risk_level,
-                            requires_approval, decision_hash, evaluated_at, full_decision_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (
-                        decision.decision_id,
-                        decision.action_id,
-                        decision.decision.value,
-                        decision.policy_id,
-                        decision.policy_version,
-                        decision.tenant_id,
-                        json.dumps(decision.reason_codes),
-                        decision.explanation,
-                        decision.risk_level,
-                        1 if decision.requires_approval else 0,
-                        decision.decision_hash or decision.compute_hash(),
-                        decision.evaluated_at,
-                        json.dumps(decision.model_dump())
-                    ))
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("""
+                    INSERT OR REPLACE INTO policy_decisions_v3 (
+                        decision_id, action_id, decision, policy_id, policy_version,
+                        tenant_id, reason_codes_json, explanation, risk_level,
+                        requires_approval, decision_hash, evaluated_at, full_decision_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    decision.decision_id,
+                    decision.action_id,
+                    decision.decision.value,
+                    decision.policy_id,
+                    decision.policy_version,
+                    decision.tenant_id,
+                    json.dumps(decision.reason_codes),
+                    decision.explanation,
+                    decision.risk_level,
+                    1 if decision.requires_approval else 0,
+                    decision.decision_hash or decision.compute_hash(),
+                    decision.evaluated_at,
+                    json.dumps(decision.model_dump())
+                ))
+                conn.execute("COMMIT")
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
             finally:
                 self._close_connection(conn)
             return decision
@@ -803,11 +989,25 @@ class PolicyService:
         allow_rules: List[Dict[str, Any]] = []
         hold_rules: List[Dict[str, Any]] = []
 
-        # 1. Load applicable policies matching tenant scope
+        # 1. Load applicable policies matching tenant and workspace scope
         if policy_ids:
-            policies = [self.store.get_policy(pid) for pid in policy_ids if self.store.get_policy(pid)]
+            policies = []
+            for pid in policy_ids:
+                pol = self.store.get_policy(pid)
+                if not pol or pol.status != PolicyLifecycle.ACTIVE:
+                    continue
+                p_tenant, p_ws = PolicyStore._extract_scope_owner(pol.scope)
+                if p_tenant and p_tenant != context.tenant_id:
+                    continue
+                if p_ws and p_ws != context.workspace_id:
+                    continue
+                policies.append(pol)
         else:
-            policies = self.store.list_policies(tenant_id=context.tenant_id, active_only=True)
+            policies = self.store.list_policies(
+                tenant_id=context.tenant_id,
+                active_only=True,
+                workspace_id=context.workspace_id,
+            )
 
         trace.policies_evaluated = len(policies)
         trace.evaluated_policy_ids = [p.policy_id for p in policies]
@@ -942,14 +1142,14 @@ class PolicyService:
         if persist_decision:
             self.store.save_decision(decision)
 
-            # 5. Coordinate Action Lifecycle status update
-            if action_store.get(action.action_id):
+            # 5. Coordinate Action Lifecycle status update (strictly tenant + workspace scoped)
+            if action_store.get_by_scope(action.action_id, action.tenant_id, action.workspace_id):
                 if final_decision == PolicyEffect.REQUIRE_APPROVAL:
-                    action_store.update_status(action.action_id, ActionStatus.AWAITING_APPROVAL)
+                    action_store.update_status(action.action_id, action.tenant_id, ActionStatus.AWAITING_APPROVAL, workspace_id=action.workspace_id)
                 elif final_decision == PolicyEffect.ALLOW:
-                    action_store.update_status(action.action_id, ActionStatus.APPROVED)
+                    action_store.update_status(action.action_id, action.tenant_id, ActionStatus.APPROVED, workspace_id=action.workspace_id)
                 elif final_decision == PolicyEffect.DENY:
-                    action_store.update_status(action.action_id, ActionStatus.REJECTED)
+                    action_store.update_status(action.action_id, action.tenant_id, ActionStatus.REJECTED, workspace_id=action.workspace_id)
                 # HOLD leaves action in POLICY_REVIEW
 
             # 6. Structured Security Audit Event

@@ -150,6 +150,7 @@ def test_identity_operator():
         permissions=["sop_rag.read", "sop_rag.ingest", "sop_rag.query"],
         assigned_plants=["PLANT_NORTH"],
         clearance_level=2,
+        status="ACTIVE",
     )
 
 
@@ -163,6 +164,7 @@ def test_identity_viewer():
         permissions=["sop_rag.read"],
         assigned_plants=["*"],
         clearance_level=1,
+        status="ACTIVE",
     )
 
 
@@ -176,6 +178,7 @@ def test_identity_analyst():
         permissions=["sop_rag.read", "sop_rag.query"],
         assigned_plants=["PLANT_NORTH"],
         clearance_level=2,
+        status="ACTIVE",
     )
 
 
@@ -189,6 +192,7 @@ def test_identity_admin():
         permissions=["sop_rag.read", "sop_rag.ingest", "sop_rag.query", "sop_rag.admin"],
         assigned_plants=["*"],
         clearance_level=3,
+        status="ACTIVE",
     )
 
 
@@ -202,6 +206,7 @@ def test_identity_other_tenant():
         permissions=["sop_rag.read", "sop_rag.ingest", "sop_rag.query", "sop_rag.admin"],
         assigned_plants=["*"],
         clearance_level=3,
+        status="ACTIVE",
     )
 
 

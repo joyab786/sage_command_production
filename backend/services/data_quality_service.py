@@ -153,8 +153,13 @@ class DataQualityService:
             rels = self._ontology_svc.get_entity_relationships(e.entity_id, identity)
             results.extend(self._evaluate_integrity(e, rels, identity))
 
-            # Digital Twin
-            dt_entity = self._dt_svc.get_twin_entity(identity.tenant_id, e.entity_id)
+            # Digital Twin (strictly scoped to caller identity)
+            dt_entity = self._dt_svc.get_twin_entity(
+                identity.tenant_id,
+                e.entity_id,
+                workspace_id=identity.workspace_id,
+                identity=identity,
+            )
             dt_state = dt_entity.current_state if dt_entity else None
             if dt_state:
                 results.extend(self._evaluate_freshness(e, dt_state))

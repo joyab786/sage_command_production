@@ -22,7 +22,7 @@ SAGE_DEBUG = os.getenv("SAGE_DEBUG", "false").lower() in ("true", "1", "yes") if
 
 # --- CORS & NETWORK SECURITY ---
 DEFAULT_DEV_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000"
-raw_origins = os.getenv("SAGE_ALLOWED_ORIGINS", DEFAULT_DEV_ORIGINS)
+raw_origins = os.getenv("SAGE_ALLOWED_ORIGINS", "" if IS_PRODUCTION else DEFAULT_DEV_ORIGINS)
 SAGE_ALLOWED_ORIGINS = [o.strip() for o in raw_origins.split(",") if o.strip()]
 
 raw_hosts = os.getenv("SAGE_ALLOWED_HOSTS", "localhost,127.0.0.1")
@@ -31,17 +31,32 @@ SAGE_ALLOWED_HOSTS = [h.strip() for h in raw_hosts.split(",") if h.strip()]
 # --- AUTHENTICATION CONFIGURATION ---
 SAGE_AUTH_ENABLED = os.getenv("SAGE_AUTH_ENABLED", "false" if not IS_PRODUCTION else "true").lower() in ("true", "1", "yes")
 SAGE_AUTH_PROVIDER = os.getenv("SAGE_AUTH_PROVIDER", "development" if not IS_PRODUCTION else "jwt").lower()
-SAGE_AUTH_ISSUER = os.getenv("SAGE_AUTH_ISSUER", "https://auth.sagecommand.io")
-SAGE_AUTH_AUDIENCE = os.getenv("SAGE_AUTH_AUDIENCE", "sagecommand_api")
-SAGE_SECRET_KEY = os.getenv("SAGE_SECRET_KEY", "sagecommand_default_dev_secret_key_change_in_production")
+SAGE_AUTH_ISSUER = os.getenv("SAGE_AUTH_ISSUER", "" if IS_PRODUCTION else "https://auth.sagecommand.io")
+SAGE_AUTH_AUDIENCE = os.getenv("SAGE_AUTH_AUDIENCE", "" if IS_PRODUCTION else "sagecommand_api")
+DEV_DEFAULT_SECRET_KEY = "sagecommand_default_dev_secret_key_change_in_production"
+SAGE_SECRET_KEY = os.getenv("SAGE_SECRET_KEY", "" if IS_PRODUCTION else DEV_DEFAULT_SECRET_KEY)
 raw_jwt_algs = os.getenv("SAGE_JWT_ALGORITHMS", "HS256")
+# Preserve operator-configured algorithms so verify_production_boot_guards()
+# explicitly rejects unsupported/prohibited values (e.g. 'none', 'RS256')
+# instead of silently rewriting them to HS256.
 SAGE_JWT_ALGORITHMS = [a.strip() for a in raw_jwt_algs.split(",") if a.strip()]
-if IS_PRODUCTION:
-    # RS256 cannot be enabled in production until JWKS is implemented
-    SAGE_JWT_ALGORITHMS = [a for a in SAGE_JWT_ALGORITHMS if a.upper() not in ("NONE", "RS256")]
-    if not SAGE_JWT_ALGORITHMS:
-        SAGE_JWT_ALGORITHMS = ["HS256"]
 SAGE_AUTH_SESSION_CLAIM = os.getenv("SAGE_AUTH_SESSION_CLAIM", "session_id").strip()
+
+# --- PERSISTENT JWT & SESSION REVOCATION CONFIGURATION (Phase P1) ---
+# Production MUST configure PostgreSQL via SAGE_AUTH_REVOCATION_DB_URL (no implicit SQLite fallback in prod).
+SAGE_AUTH_REVOCATION_DB_URL = os.getenv(
+    "SAGE_AUTH_REVOCATION_DB_URL",
+    "" if IS_PRODUCTION else "sqlite:///sage_auth_revocation.sqlite",
+).strip()
+SAGE_AUTH_CLUSTER_MODE = os.getenv("SAGE_AUTH_CLUSTER_MODE", "false").lower() in ("true", "1", "yes")
+SAGE_AUTH_DB_TIMEOUT_MS = int(os.getenv("SAGE_AUTH_DB_TIMEOUT_MS", 2000))
+# Default 0 = direct authoritative DB read on every authenticated request (strict consistency).
+SAGE_AUTH_CACHE_TTL_SECONDS = int(os.getenv("SAGE_AUTH_CACHE_TTL_SECONDS", 0))
+SAGE_AUTH_CACHE_MAXSIZE = int(os.getenv("SAGE_AUTH_CACHE_MAXSIZE", 10000))
+SAGE_JWT_MAX_TTL_SECONDS = int(os.getenv("SAGE_JWT_MAX_TTL_SECONDS", 900))
+SAGE_JWT_LEEWAY_SECONDS = int(os.getenv("SAGE_JWT_LEEWAY_SECONDS", 30))
+SAGE_AUTH_CLOCK_SKEW_GRACE_SECONDS = int(os.getenv("SAGE_AUTH_CLOCK_SKEW_GRACE_SECONDS", 300))
+SAGE_WS_REAUTH_INTERVAL_SECONDS = int(os.getenv("SAGE_WS_REAUTH_INTERVAL_SECONDS", 15))
 
 
 # --- REQUEST & RESOURCE BOUNDARIES ---
@@ -74,6 +89,17 @@ DEFAULT_DB_PATH = "./dynamic_datacore.sqlite"
 MEMORY_DB_PATH = "sage_memory.sqlite"
 SAGE_AUDIT_LEDGER_DB_PATH = os.getenv("SAGE_AUDIT_LEDGER_DB_PATH", "sage_audit_ledger.sqlite")
 SAGE_AUDIT_MAX_PAYLOAD_SIZE = int(os.getenv("SAGE_AUDIT_MAX_PAYLOAD_SIZE", 65536))  # 64 KB
+
+# --- INDUSTRIAL EXECUTION & SIMULATOR SAFETY GATES ---
+# Simulator is ALWAYS disabled in production and opt-in only in dev/test.
+SAGE_SIMULATOR_ENABLED = os.getenv("SAGE_SIMULATOR_ENABLED", "false").lower() in ("true", "1", "yes")
+# Autonomous / agent-initiated physical writes are disabled by default everywhere.
+SAGE_AUTONOMOUS_EXECUTION_ENABLED = os.getenv("SAGE_AUTONOMOUS_EXECUTION_ENABLED", "false").lower() in ("true", "1", "yes")
+# Runtime CREATE TABLE DDL against connected customer DBs is forbidden in production.
+SAGE_ALLOW_RUNTIME_SCHEMA_DDL = os.getenv(
+    "SAGE_ALLOW_RUNTIME_SCHEMA_DDL",
+    "false" if IS_PRODUCTION else "true",
+).lower() in ("true", "1", "yes")
 
 # --- TRANSACTION & ROLLBACK CONFIGURATION ---
 SAGE_TRANSACTIONS_DB_PATH = os.getenv("SAGE_TRANSACTIONS_DB_PATH", "sage_transactions.sqlite")

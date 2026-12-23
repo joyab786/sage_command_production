@@ -130,7 +130,7 @@ async def get_event_by_id(
     req_id = extract_request_id(x_request_id)
 
     event = audit_ledger.repository.get_by_id(event_id, identity.tenant_id)
-    if not event:
+    if not event or (event.workspace_id and event.workspace_id != identity.workspace_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Audit event '{event_id}' not found in tenant partition."
@@ -206,7 +206,7 @@ async def get_decision_record_endpoint(
     req_id = extract_request_id(x_request_id)
 
     record = audit_ledger.get_decision_record(action_id, identity.tenant_id)
-    if not record:
+    if not record or (record.workspace_id and record.workspace_id != identity.workspace_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Decision record for action '{action_id}' not found."

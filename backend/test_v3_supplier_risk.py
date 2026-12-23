@@ -6,8 +6,8 @@ import json
 from datetime import datetime, UTC, timedelta
 from fastapi.testclient import TestClient
 
-from core.auth import get_current_identity
-from data.schemas.authorization_contract import UserIdentity
+from core.auth import get_current_identity, Identity
+from data.schemas.authorization_contract import UserIdentity, UserStatus
 from data.schemas.supplier_risk_contract import (
     SupplierRiskAssessment, 
     SupplierRiskStatus, 
@@ -29,10 +29,13 @@ class TestSupplierRiskFoundation:
     def setup_teardown(self):
         # Override auth for testing
         self.tenant_id = f"tenant_{uuid.uuid4().hex[:8]}"
-        self.user_identity = UserIdentity(
+        self.user_identity = Identity(
             user_id="test_user",
             tenant_id=self.tenant_id,
-            roles=["ANALYST"]
+            workspace_id="workspace_test",
+            roles=["ANALYST"],
+            assigned_plants=["plant_01"],
+            status="ACTIVE"
         )
         app.dependency_overrides[get_current_identity] = lambda: self.user_identity
         
@@ -517,8 +520,13 @@ class TestSupplierRiskFoundation:
 
     def test_067_api_analyze_rbac_denied(self):
         # Override to read-only user
-        app.dependency_overrides[get_current_identity] = lambda: UserIdentity(
-            user_id="read_user", tenant_id=self.tenant_id, roles=["VIEWER"]
+        app.dependency_overrides[get_current_identity] = lambda: Identity(
+            user_id="read_user",
+            tenant_id=self.tenant_id,
+            workspace_id="workspace_test",
+            roles=["VIEWER"],
+            assigned_plants=["plant_01"],
+            status="ACTIVE"
         )
         as_of = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         payload = {

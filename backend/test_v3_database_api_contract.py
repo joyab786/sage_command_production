@@ -24,9 +24,9 @@ class TestDatabaseAPIContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.client = TestClient(app)
-        cls.manager_token = "manager_token"
+        cls.manager_token = "admin_token"
         cls.operator_token = "operator_token"
-        cls.tenant_beta_token = "manager_token"
+        cls.tenant_beta_token = "admin_token"
 
     def setUp(self):
         # Create temp sqlite database with test table
