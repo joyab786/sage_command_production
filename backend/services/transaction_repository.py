@@ -110,6 +110,33 @@ class TransactionRepository(abc.ABC):
         """Durably persists captured before-images for verified rollback."""
         raise NotImplementedError
 
+    def update_before_image_step_state_atomic(
+        self,
+        transaction_id: str,
+        tenant_id: str,
+        step_index: int,
+        rollback_state: str,
+        restored_at: Optional[str] = None,
+        error: Optional[str] = None,
+    ) -> bool:
+        """Durably checkpoints per-step rollback progress inside before_images_json."""
+        raise NotImplementedError
+
+    def reclaim_stale_lease_atomic(
+        self,
+        transaction_id: str,
+        tenant_id: str,
+        workspace_id: str,
+        stale_after_seconds: int,
+        target_status: TransactionStatus,
+        failure_reason: Optional[str] = None,
+        failure_code: Optional[str] = None,
+        rollback_status: Optional[str] = None,
+        now_utc: Optional[datetime] = None,
+    ) -> tuple:
+        """Safely transitions a crashed worker's stale EXECUTING/ROLLING_BACK lease."""
+        raise NotImplementedError
+
     def record_approval_atomic(
         self,
         transaction_id: str,
@@ -501,14 +528,14 @@ class SQLiteTransactionRepository(TransactionRepository):
                 conn.execute("BEGIN IMMEDIATE")
                 in_tx = True
                 row = conn.execute(
-                    "SELECT status, expires_at, workspace_id FROM transactions_v3 WHERE transaction_id = ? AND tenant_id = ?;",
+                    "SELECT status, expires_at, workspace_id, plan_json, action_id, plant_id, data_mode FROM transactions_v3 WHERE transaction_id = ? AND tenant_id = ?;",
                     (transaction_id, tenant_id),
                 ).fetchone()
                 if not row:
                     conn.execute("ROLLBACK")
                     in_tx = False
                     return False, "NOT_FOUND", None
-                cur_status, exp_raw, row_ws = row
+                cur_status, exp_raw, row_ws, plan_json_raw, row_action_id, row_plant_id, row_data_mode = row
                 if workspace_id and row_ws != workspace_id:
                     conn.execute("ROLLBACK")
                     in_tx = False
@@ -517,9 +544,38 @@ class SQLiteTransactionRepository(TransactionRepository):
                     conn.execute("ROLLBACK")
                     in_tx = False
                     return False, "INVALID_STATUS", cur_status
+                # Enforce envelope-vs-plan consistency and check BOTH expiry fields atomically
+                exp_candidates = []
                 if exp_raw:
+                    exp_candidates.append(exp_raw)
+                try:
+                    plan_obj = json.loads(plan_json_raw) if plan_json_raw else {}
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False, "INVALID_PLAN_JSON", cur_status
+                if plan_obj:
+                    if (
+                        plan_obj.get("tenant_id") != tenant_id
+                        or plan_obj.get("workspace_id") != row_ws
+                        or plan_obj.get("action_id") != row_action_id
+                        or plan_obj.get("plant_id") != row_plant_id
+                        or str(plan_obj.get("data_mode", "")).upper() != str(row_data_mode or "").upper()
+                        or plan_obj.get("expires_at") != exp_raw
+                    ):
+                        conn.execute(
+                            "UPDATE transactions_v3 SET status = ?, failure_reason = ?, failure_code = ?, updated_at = ? WHERE transaction_id = ? AND tenant_id = ?;",
+                            (TransactionStatus.FAILED.value, "Envelope-to-plan field mismatch", "ENVELOPE_PLAN_MISMATCH", now_iso, transaction_id, tenant_id),
+                        )
+                        conn.execute("COMMIT")
+                        in_tx = False
+                        return False, "ENVELOPE_PLAN_MISMATCH", TransactionStatus.FAILED.value
+                    plan_exp = plan_obj.get("expires_at")
+                    if plan_exp and plan_exp != exp_raw:
+                        exp_candidates.append(plan_exp)
+                for cand in exp_candidates:
                     try:
-                        exp_dt = datetime.fromisoformat(str(exp_raw).replace("Z", "+00:00"))
+                        exp_dt = datetime.fromisoformat(str(cand).replace("Z", "+00:00"))
                         if exp_dt.tzinfo is None:
                             exp_dt = exp_dt.replace(tzinfo=timezone.utc)
                     except (ValueError, TypeError):
@@ -694,14 +750,43 @@ class SQLiteTransactionRepository(TransactionRepository):
                     conn.execute("ROLLBACK")
                     in_tx = False
                     raise PermissionError("Cross-workspace transaction approval denied.")
-                if tx.status not in (TransactionStatus.AWAITING_EXECUTION, TransactionStatus.PLANNED, TransactionStatus.READY):
+                if tx.status not in (TransactionStatus.AWAITING_EXECUTION, TransactionStatus.PLANNED):
+                    if tx.status == TransactionStatus.READY and tx.approved_by:
+                        conn.execute("ROLLBACK")
+                        in_tx = False
+                        raise ValueError(f"Transaction '{transaction_id}' is already approved.")
+                    if tx.status != TransactionStatus.READY:
+                        conn.execute("ROLLBACK")
+                        in_tx = False
+                        raise ValueError(f"Transaction '{transaction_id}' cannot be approved in status '{tx.status.value}'.")
+                # Enforce two-person rule atomically inside BEGIN IMMEDIATE
+                if tx.plan.requires_approval and tx.requested_by and tx.requested_by == approved_by:
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    raise ValueError(f"Transaction '{transaction_id}' cannot be approved in status '{tx.status.value}'.")
-                if tx.expires_at:
-                    exp_dt = datetime.fromisoformat(tx.expires_at.replace("Z", "+00:00"))
-                    if exp_dt.tzinfo is None:
-                        exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                    raise PermissionError("TWO_PERSON_RULE_VIOLATION: Requester cannot approve their own transaction.")
+                # Enforce envelope-to-plan consistency
+                if (
+                    tx.tenant_id != tx.plan.tenant_id
+                    or tx.workspace_id != tx.plan.workspace_id
+                    or tx.action_id != tx.plan.action_id
+                    or tx.plant_id != tx.plan.plant_id
+                    or tx.data_mode.upper() != tx.plan.data_mode.upper()
+                    or tx.expires_at != tx.plan.expires_at
+                ):
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    raise ValueError("ENVELOPE_PLAN_MISMATCH: Transaction envelope does not match bound plan.")
+                for exp_raw in {tx.expires_at, tx.plan.expires_at}:
+                    if not exp_raw:
+                        continue
+                    try:
+                        exp_dt = datetime.fromisoformat(exp_raw.replace("Z", "+00:00"))
+                        if exp_dt.tzinfo is None:
+                            exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                    except (ValueError, TypeError):
+                        conn.execute("ROLLBACK")
+                        in_tx = False
+                        raise ValueError("INVALID_EXPIRATION: Transaction has invalid expiration timestamp.")
                     if now_dt > exp_dt:
                         conn.execute(
                             "UPDATE transactions_v3 SET status = ?, failure_reason = ?, failure_code = ?, updated_at = ? WHERE transaction_id = ? AND tenant_id = ?;",
@@ -745,6 +830,146 @@ class SQLiteTransactionRepository(TransactionRepository):
                 conn.execute("COMMIT")
                 in_tx = False
                 return self._row_to_transaction(updated_row)
+            except Exception:
+                if in_tx:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                raise
+            finally:
+                if not self._is_memory:
+                    conn.close()
+
+    def update_before_image_step_state_atomic(
+        self,
+        transaction_id: str,
+        tenant_id: str,
+        step_index: int,
+        rollback_state: str,
+        restored_at: Optional[str] = None,
+        error: Optional[str] = None,
+    ) -> bool:
+        with self._lock:
+            conn = self._get_tx_connection()
+            in_tx = False
+            try:
+                now_iso = datetime.now(timezone.utc).isoformat()
+                conn.execute("BEGIN IMMEDIATE")
+                in_tx = True
+                row = conn.execute(
+                    "SELECT before_images_json FROM transactions_v3 WHERE transaction_id = ? AND tenant_id = ?;",
+                    (transaction_id, tenant_id),
+                ).fetchone()
+                if not row:
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False
+                images = json.loads(row[0]) if row[0] else []
+                if not isinstance(images, list) or step_index < 0 or step_index >= len(images):
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False
+                images[step_index]["rollback_state"] = rollback_state
+                if restored_at is not None:
+                    images[step_index]["restored_at"] = restored_at
+                if error is not None:
+                    images[step_index]["rollback_error"] = error
+                conn.execute(
+                    "UPDATE transactions_v3 SET before_images_json = ?, updated_at = ? WHERE transaction_id = ? AND tenant_id = ?;",
+                    (json.dumps(images, default=str), now_iso, transaction_id, tenant_id),
+                )
+                conn.execute("COMMIT")
+                in_tx = False
+                return True
+            except Exception:
+                if in_tx:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                raise
+            finally:
+                if not self._is_memory:
+                    conn.close()
+
+    def reclaim_stale_lease_atomic(
+        self,
+        transaction_id: str,
+        tenant_id: str,
+        workspace_id: str,
+        stale_after_seconds: int,
+        target_status: TransactionStatus,
+        failure_reason: Optional[str] = None,
+        failure_code: Optional[str] = None,
+        rollback_status: Optional[str] = None,
+        now_utc: Optional[datetime] = None,
+    ) -> tuple:
+        now_dt = now_utc or datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        with self._lock:
+            conn = self._get_tx_connection()
+            in_tx = False
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                in_tx = True
+                row = conn.execute(
+                    "SELECT status, workspace_id, lease_acquired_at, updated_at FROM transactions_v3 WHERE transaction_id = ? AND tenant_id = ?;",
+                    (transaction_id, tenant_id),
+                ).fetchone()
+                if not row:
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False, "NOT_FOUND", None
+                cur_status, row_ws, lease_ts, updated_ts = row
+                if workspace_id and row_ws != workspace_id:
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False, "WORKSPACE_MISMATCH", cur_status
+                if cur_status not in (TransactionStatus.EXECUTING.value, TransactionStatus.ROLLING_BACK.value):
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False, "NOT_STUCK", cur_status
+                ref_ts = lease_ts or updated_ts
+                if not ref_ts:
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False, "INVALID_LEASE_TIMESTAMP", cur_status
+                try:
+                    ref_dt = datetime.fromisoformat(str(ref_ts).replace("Z", "+00:00"))
+                    if ref_dt.tzinfo is None:
+                        ref_dt = ref_dt.replace(tzinfo=timezone.utc)
+                except (ValueError, TypeError):
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False, "INVALID_LEASE_TIMESTAMP", cur_status
+                age_s = (now_dt - ref_dt).total_seconds()
+                if age_s < stale_after_seconds:
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False, "LEASE_STILL_ACTIVE", cur_status
+                conn.execute(
+                    """
+                    UPDATE transactions_v3
+                    SET status = ?, failure_reason = ?, failure_code = ?,
+                        rollback_status = COALESCE(?, rollback_status),
+                        lease_owner = NULL, lease_acquired_at = NULL, updated_at = ?
+                    WHERE transaction_id = ? AND tenant_id = ? AND status = ?;
+                    """,
+                    (
+                        target_status.value if hasattr(target_status, "value") else str(target_status),
+                        failure_reason,
+                        failure_code,
+                        rollback_status,
+                        now_iso,
+                        transaction_id,
+                        tenant_id,
+                        cur_status,
+                    ),
+                )
+                conn.execute("COMMIT")
+                in_tx = False
+                return True, "RECLAIMED", target_status.value if hasattr(target_status, "value") else str(target_status)
             except Exception:
                 if in_tx:
                     try:

@@ -403,6 +403,7 @@ class TransactionPlanner:
             observed_at=now_iso,
             expires_at=expires_at,
             created_at=now_iso,
+            bound_action_hash=action.action_hash or action.compute_hash(),
             side_effects=False,
             execution_permitted=False
         )
@@ -667,6 +668,9 @@ class TransactionValidationService:
             if action.action_hash and action.action_hash != action.compute_hash():
                 blocking_reasons.append("Action hash mismatch: underlying action definition has been altered.")
                 reason_codes.append("ACTION_TAMPERED")
+            if plan.bound_action_hash and action.compute_hash() != plan.bound_action_hash:
+                blocking_reasons.append("Bound action drifted from hash recorded at planning time.")
+                reason_codes.append("ACTION_HASH_DRIFT")
 
         # 2. Tenant & Workspace Isolation
         if plan.tenant_id != identity.tenant_id:
@@ -894,6 +898,11 @@ class TransactionRevalidationService:
                 base_result.valid = False
                 base_result.blocking_reasons.append("Underlying Action has drifted or been modified since planning.")
                 base_result.reason_codes.append("ACTION_VERSION_MISMATCH")
+                conflict = ConflictType.VERSION_MISMATCH
+            if plan.bound_action_hash and current_action_hash != plan.bound_action_hash:
+                base_result.valid = False
+                base_result.blocking_reasons.append("Underlying Action drifted from bound_action_hash (even after re-hashing).")
+                base_result.reason_codes.append("ACTION_HASH_DRIFT")
                 conflict = ConflictType.VERSION_MISMATCH
 
         # 2. Policy Version Drift Detection

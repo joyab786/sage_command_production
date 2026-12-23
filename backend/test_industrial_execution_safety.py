@@ -44,13 +44,15 @@ try:
     from gateway.db_adapters import SQLServerAdapter
     from gateway.db_gateway import DatabaseConnectionGateway, DBConnectionRequest
     from server import app
+    import server as server_mod
     from services import simulator as sim_mod
     import simulate_factory as sim_cli_mod
     from services.action_store import ActionStore
     from services.audit_ledger import AuditLedgerService
     from services.connection_manager import DatabaseConnectionManager
     from services.connection_registry import ConnectionRegistry
-    from services.execution_gateway import ExecutionGateway, ExecutionGatewayException
+    from services import execution_gateway as exec_gw_mod
+    from services.execution_gateway import ExecutionGateway, ExecutionGatewayException, _strict_eq
     from services.ledger_repository import SQLiteAuditLedgerRepository
     from services.transaction_repository import SQLiteTransactionRepository
     from services.transaction_service import (
@@ -72,13 +74,15 @@ except ModuleNotFoundError:
     from backend.gateway.db_adapters import SQLServerAdapter
     from backend.gateway.db_gateway import DatabaseConnectionGateway, DBConnectionRequest
     from backend.server import app
+    import backend.server as server_mod
     from backend.services import simulator as sim_mod
     from backend import simulate_factory as sim_cli_mod
     from backend.services.action_store import ActionStore
     from backend.services.audit_ledger import AuditLedgerService
     from backend.services.connection_manager import DatabaseConnectionManager
     from backend.services.connection_registry import ConnectionRegistry
-    from backend.services.execution_gateway import ExecutionGateway, ExecutionGatewayException
+    from backend.services import execution_gateway as exec_gw_mod
+    from backend.services.execution_gateway import ExecutionGateway, ExecutionGatewayException, _strict_eq
     from backend.services.ledger_repository import SQLiteAuditLedgerRepository
     from backend.services.transaction_repository import SQLiteTransactionRepository
     from backend.services.transaction_service import (
@@ -575,6 +579,364 @@ class TestIndustrialExecutionSafety(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 adapter.check_driver_available()
             self.assertIn("pyodbc", str(ctx.exception))
+
+    # 16. APPROVAL BINDING, ENVELOPE CONSISTENCY & ACTION RE-HASH DRIFT
+    def test_16_approval_binding_missing_hash_envelope_tamper_and_action_rehash_blocked(self):
+        self._connect_rw()
+
+        # (a) READY with approved_by & approval_reference but missing approval_plan_hash -> APPROVAL_BINDING_MISSING
+        act_a = self._make_action(requires_approval=True, risk=RiskLevel.HIGH)
+        tx_a, _ = self.tx_svc.plan_transaction(act_a.action_id, self.op_id)
+        tx_a.status = TransactionStatus.READY
+        tx_a.approved_by = "pm_1"
+        tx_a.approval_reference = "apr_ref_missing_hash"
+        tx_a.approval_plan_hash = None
+        self.tx_repo.save(tx_a)
+        with self.assertRaises(ExecutionGatewayException) as ctx_a:
+            self.gw.execute_transaction(tx_a.transaction_id, self.pm_id)
+        self.assertEqual(ctx_a.exception.code, "APPROVAL_BINDING_MISSING")
+
+        # (b) READY with approval_plan_hash but missing approval_reference -> APPROVAL_BINDING_MISSING
+        act_b = self._make_action(requires_approval=True, risk=RiskLevel.HIGH)
+        tx_b, _ = self.tx_svc.plan_transaction(act_b.action_id, self.op_id)
+        tx_b.status = TransactionStatus.READY
+        tx_b.approved_by = "pm_1"
+        tx_b.approval_reference = None
+        tx_b.approval_plan_hash = tx_b.plan.compute_hash()
+        self.tx_repo.save(tx_b)
+        with self.assertRaises(ExecutionGatewayException) as ctx_b:
+            self.gw.execute_transaction(tx_b.transaction_id, self.pm_id)
+        self.assertEqual(ctx_b.exception.code, "APPROVAL_BINDING_MISSING")
+
+        # (c) Outer tx.expires_at tampered relative to signed tx.plan.expires_at -> ENVELOPE_PLAN_MISMATCH
+        act_c = self._make_action(requires_approval=True, risk=RiskLevel.HIGH)
+        tx_c, _ = self.tx_svc.plan_transaction(act_c.action_id, self.op_id)
+        approved_c = self.tx_svc.approve_transaction(tx_c.transaction_id, self.pm_id, expected_plan_hash=tx_c.plan.compute_hash())
+        future_exp = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+        with sqlite3.connect(self.tx_db) as conn:
+            conn.execute("UPDATE transactions_v3 SET expires_at = ? WHERE transaction_id = ?", (future_exp, approved_c.transaction_id))
+            conn.commit()
+        with self.assertRaises(ExecutionGatewayException) as ctx_c:
+            self.gw.execute_transaction(approved_c.transaction_id, self.pm_id)
+        self.assertEqual(ctx_c.exception.code, "ENVELOPE_PLAN_MISMATCH")
+
+        # (d) Bound action mutated AND action_hash recomputed after approval -> ACTION_HASH_DRIFT
+        act_d = self._make_action(requires_approval=True, risk=RiskLevel.HIGH, params={"sku": "SKU-1", "new_reorder_point": 70})
+        tx_d, _ = self.tx_svc.plan_transaction(act_d.action_id, self.op_id)
+        self.tx_svc.approve_transaction(tx_d.transaction_id, self.pm_id, expected_plan_hash=tx_d.plan.compute_hash())
+        mutated_d = self.act_store.get_by_id(act_d.action_id, "tenant_a")
+        mutated_d.parameters = {"sku": "SKU-1", "new_reorder_point": 999}
+        mutated_d.action_hash = mutated_d.compute_hash()
+        self.act_store.save(mutated_d)
+        with self.assertRaises(ExecutionGatewayException) as ctx_d:
+            self.gw.execute_transaction(tx_d.transaction_id, self.pm_id)
+        self.assertEqual(ctx_d.exception.code, "ACTION_HASH_DRIFT")
+
+        # (e) Re-approving an already-approved READY transaction is rejected
+        with self.assertRaises(ValueError):
+            self.tx_svc.approve_transaction(tx_d.transaction_id, self.pm_id)
+
+        # (f) claim_for_execution_atomic catches tampered outer expires_at AND expired plan_json.expires_at
+        act_f = self._make_action(requires_approval=False)
+        tx_f, _ = self.tx_svc.plan_transaction(act_f.action_id, self.op_id)
+        self.tx_repo.update_status(tx_f.transaction_id, "tenant_a", TransactionStatus.READY)
+        past_exp = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
+        with sqlite3.connect(self.tx_db) as conn:
+            plan_raw = conn.execute("SELECT plan_json FROM transactions_v3 WHERE transaction_id = ?", (tx_f.transaction_id,)).fetchone()[0]
+            import json as _json
+            pobj = _json.loads(plan_raw)
+            pobj["expires_at"] = past_exp
+            conn.execute("UPDATE transactions_v3 SET plan_json = ? WHERE transaction_id = ?", (_json.dumps(pobj), tx_f.transaction_id))
+            conn.commit()
+        claimed, reason, _ = self.tx_repo.claim_for_execution_atomic(
+            tx_f.transaction_id, "tenant_a", "ws_a", [TransactionStatus.READY], "worker_test"
+        )
+        self.assertFalse(claimed)
+        self.assertEqual(reason, "ENVELOPE_PLAN_MISMATCH")
+
+        # When both outer and inner expires_at are expired, atomic claim rejects as EXPIRED
+        act_g = self._make_action(requires_approval=False)
+        tx_g, _ = self.tx_svc.plan_transaction(act_g.action_id, self.op_id)
+        self.tx_repo.update_status(tx_g.transaction_id, "tenant_a", TransactionStatus.READY)
+        with sqlite3.connect(self.tx_db) as conn:
+            plan_raw = conn.execute("SELECT plan_json FROM transactions_v3 WHERE transaction_id = ?", (tx_g.transaction_id,)).fetchone()[0]
+            import json as _json
+            pobj = _json.loads(plan_raw)
+            pobj["expires_at"] = past_exp
+            conn.execute("UPDATE transactions_v3 SET expires_at = ?, plan_json = ? WHERE transaction_id = ?", (past_exp, _json.dumps(pobj), tx_g.transaction_id))
+            conn.commit()
+        claimed_g, reason_g, status_g = self.tx_repo.claim_for_execution_atomic(
+            tx_g.transaction_id, "tenant_a", "ws_a", [TransactionStatus.READY], "worker_test"
+        )
+        self.assertFalse(claimed_g)
+        self.assertEqual(reason_g, "EXPIRED")
+        self.assertEqual(status_g, TransactionStatus.EXPIRED.value)
+
+    # 17. IN-TRANSACTION EXPIRY RECHECK ROLLS BACK MID-FLIGHT WRITE
+    def test_17_in_transaction_expiry_recheck_rolls_back_write_on_midflight_expiry(self):
+        self._connect_rw()
+        act = self._make_action(params={"sku": "SKU-1", "new_reorder_point": 82})
+
+        # Already expired at operational DB transaction entry
+        past_exp = [(datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()]
+        with self.assertRaises(ExecutionGatewayException) as ctx1:
+            self.gw._execute_deterministic_adapter(act, self.pm_id, dry_run=False, expiry_candidates=past_exp)
+        self.assertEqual(ctx1.exception.code, "TRANSACTION_EXPIRED")
+
+        # Mid-flight expiry: passes entry check & pre-write check, expires right before commit -> SQL UPDATE rolled back!
+        t0 = datetime.now(timezone.utc)
+        exp_at = [(t0 + timedelta(seconds=5)).isoformat()]
+        tick_seq = [t0, t0 + timedelta(seconds=1), t0 + timedelta(seconds=10)]
+        call_idx = {"n": 0}
+
+        class _ClockDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                idx = min(call_idx["n"], len(tick_seq) - 1)
+                call_idx["n"] += 1
+                return tick_seq[idx]
+
+        with patch.object(exec_gw_mod, "datetime", _ClockDatetime):
+            with self.assertRaises(ExecutionGatewayException) as ctx2:
+                self.gw._execute_deterministic_adapter(act, self.pm_id, dry_run=False, expiry_candidates=exp_at)
+        self.assertEqual(ctx2.exception.code, "TRANSACTION_EXPIRED")
+        with sqlite3.connect(self.op_db) as conn:
+            self.assertEqual(
+                conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_mumbai'").fetchone()[0],
+                50,
+            )
+
+    # 18. CRASH AFTER WRITE BEFORE COMMIT RECORD & STALE-LEASE RECONCILIATION
+    def test_18_crash_after_write_before_commit_record_and_stale_reconciliation(self):
+        self._connect_rw()
+        act = self._make_action(params={"sku": "SKU-1", "new_reorder_point": 77})
+        tx, _ = self.tx_svc.plan_transaction(act.action_id, self.op_id)
+        self.tx_repo.update_status(tx.transaction_id, "tenant_a", TransactionStatus.READY)
+        claimed, _, _ = self.tx_repo.claim_for_execution_atomic(
+            tx.transaction_id, "tenant_a", "ws_a", [TransactionStatus.READY], "worker_crashed"
+        )
+        self.assertTrue(claimed)
+        # Execute real write + durable before-images, then simulate sudden worker crash (tx stays EXECUTING)
+        self.gw._execute_deterministic_adapter(
+            act, self.pm_id, dry_run=False, persist_before_images_for_tx=(tx.transaction_id, "tenant_a")
+        )
+        with sqlite3.connect(self.op_db) as conn:
+            self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_mumbai'").fetchone()[0], 77)
+
+        # Fresh lease MUST reject reconciliation
+        with self.assertRaises(ExecutionGatewayException) as ctx_active:
+            self.gw.reconcile_stale_transaction(tx.transaction_id, self.pm_id, stale_after_seconds=300)
+        self.assertEqual(ctx_active.exception.code, "LEASE_STILL_ACTIVE")
+
+        # Corrupt/missing lease timestamp fails closed
+        with sqlite3.connect(self.tx_db) as conn:
+            conn.execute("UPDATE transactions_v3 SET lease_acquired_at = 'bad-ts' WHERE transaction_id = ?", (tx.transaction_id,))
+            conn.commit()
+        with self.assertRaises(ExecutionGatewayException) as ctx_bad_ts:
+            self.gw.reconcile_stale_transaction(tx.transaction_id, self.pm_id, stale_after_seconds=300)
+        self.assertEqual(ctx_bad_ts.exception.code, "INVALID_LEASE_TIMESTAMP")
+
+        # Backdate lease past threshold -> reconciles honestly to ROLLBACK_PENDING (CRASH_WRITE_CONFIRMED)
+        old_ts = (datetime.now(timezone.utc) - timedelta(seconds=600)).isoformat()
+        with sqlite3.connect(self.tx_db) as conn:
+            conn.execute("UPDATE transactions_v3 SET lease_acquired_at = ? WHERE transaction_id = ?", (old_ts, tx.transaction_id))
+            conn.commit()
+        rec = self.gw.reconcile_stale_transaction(tx.transaction_id, self.pm_id, stale_after_seconds=300)
+        self.assertEqual(rec["status"], TransactionStatus.ROLLBACK_PENDING.value)
+        self.assertEqual(rec["reconciliation_code"], "CRASH_WRITE_CONFIRMED")
+
+        # Subsequent rollback restores original value 50 and verifies read-back
+        rb = self.gw.rollback_transaction(tx.transaction_id, self.pm_id)
+        self.assertEqual(rb.status, ExecutionStatus.ROLLED_BACK)
+        with sqlite3.connect(self.op_db) as conn:
+            self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_mumbai'").fetchone()[0], 50)
+
+    # 19. CRASH MID-COMPENSATION RESUMES IDEMPOTENTLY (INSERT + UPDATE)
+    def test_19_crash_mid_compensation_resumes_idempotently_with_insert_and_update(self):
+        self._connect_rw()
+        with sqlite3.connect(self.op_db) as conn:
+            conn.execute("UPDATE inventory SET reorder_point = 99 WHERE sku='SKU-1' AND plant_id='plant_mumbai'")
+            conn.commit()
+
+        act = self._make_action()
+        tx, _ = self.tx_svc.plan_transaction(act.action_id, self.op_id)
+        old_ts = (datetime.now(timezone.utc) - timedelta(seconds=600)).isoformat()
+        tx.status = TransactionStatus.ROLLING_BACK
+        tx.before_images = [
+            {
+                "table": "inventory", "pk_column": "sku", "pk_value": "SKU-1",
+                "plant_id": "plant_mumbai", "has_plant_col": True, "op": "UPDATE",
+                "before_row": {"sku": "SKU-1", "plant_id": "plant_mumbai", "reorder_point": 50, "quantity": 120, "location": "A-1"},
+                "expected_after": {"reorder_point": 99},
+                "rollback_state": "PENDING",
+            },
+            {
+                "table": "orders", "pk_column": "order_id", "pk_value": "po_crash_1",
+                "plant_id": "plant_mumbai", "has_plant_col": True, "op": "INSERT",
+                "before_row": None,
+                "expected_after": {"sku": "SKU-1", "quantity": 10, "status": "PLACED"},
+                "rollback_state": "RESTORED_VERIFIED",
+            },
+        ]
+        self.tx_repo.save(tx)
+        with sqlite3.connect(self.tx_db) as conn:
+            conn.execute("UPDATE transactions_v3 SET lease_acquired_at = ? WHERE transaction_id = ?", (old_ts, tx.transaction_id))
+            conn.commit()
+
+        rec = self.gw.reconcile_stale_transaction(tx.transaction_id, self.pm_id, stale_after_seconds=300)
+        self.assertEqual(rec["status"], TransactionStatus.ROLLBACK_PENDING.value)
+        rb = self.gw.rollback_transaction(tx.transaction_id, self.pm_id)
+        self.assertEqual(rb.status, ExecutionStatus.ROLLED_BACK)
+        self.assertEqual(rb.affected_rows, 2)
+        with sqlite3.connect(self.op_db) as conn:
+            self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_mumbai'").fetchone()[0], 50)
+
+        # Uncheckpointed missing INSERT row MUST fail closed (never fabricate success)
+        act_u = self._make_action()
+        tx_u, _ = self.tx_svc.plan_transaction(act_u.action_id, self.op_id)
+        tx_u.status = TransactionStatus.COMMITTED
+        tx_u.before_images = [
+            {
+                "table": "orders", "pk_column": "order_id", "pk_value": "po_uncheckpointed",
+                "plant_id": "plant_mumbai", "has_plant_col": True, "op": "INSERT",
+                "before_row": None, "rollback_state": "PENDING",
+            }
+        ]
+        self.tx_repo.save(tx_u)
+        with self.assertRaises(ExecutionGatewayException) as ctx_u:
+            self.gw.rollback_transaction(tx_u.transaction_id, self.pm_id)
+        self.assertEqual(ctx_u.exception.code, "ROLLBACK_FAILED")
+
+    # 20. CRASH AFTER COMPENSATION BEFORE FINAL STATUS RECONCILES TO ROLLED_BACK
+    def test_20_crash_after_compensation_before_final_status_reconciles_to_rolled_back(self):
+        self._connect_rw()
+        act = self._make_action()
+        tx, _ = self.tx_svc.plan_transaction(act.action_id, self.op_id)
+        old_ts = (datetime.now(timezone.utc) - timedelta(seconds=600)).isoformat()
+        tx.status = TransactionStatus.ROLLING_BACK
+        tx.before_images = [
+            {
+                "table": "inventory", "pk_column": "sku", "pk_value": "SKU-1",
+                "plant_id": "plant_mumbai", "has_plant_col": True, "op": "UPDATE",
+                "before_row": {"sku": "SKU-1", "plant_id": "plant_mumbai", "reorder_point": 50, "quantity": 120, "location": "A-1"},
+                "expected_after": {"reorder_point": 88},
+                "rollback_state": "RESTORED_VERIFIED",
+            }
+        ]
+        self.tx_repo.save(tx)
+        with sqlite3.connect(self.tx_db) as conn:
+            conn.execute("UPDATE transactions_v3 SET lease_acquired_at = ? WHERE transaction_id = ?", (old_ts, tx.transaction_id))
+            conn.commit()
+        rec = self.gw.reconcile_stale_transaction(tx.transaction_id, self.pm_id, stale_after_seconds=300)
+        self.assertEqual(rec["status"], TransactionStatus.ROLLED_BACK.value)
+        self.assertEqual(rec["reconciliation_code"], "CRASH_RECONCILED_ROLLED_BACK")
+        self.assertEqual(self.tx_repo.get_by_id(tx.transaction_id, "tenant_a").status, TransactionStatus.ROLLED_BACK)
+
+    # 21. DELETE, UNKNOWN OP, AND MISSING/WILDCARD PLANT PREIMAGES FAIL CLOSED
+    def test_21_delete_and_unknown_compensation_and_missing_plant_preimage_fail_closed(self):
+        self._connect_rw()
+        bad_cases = [
+            ("DELETE", "plant_mumbai", "DELETE_COMPENSATION_UNSUPPORTED"),
+            ("TRUNCATE", "plant_mumbai", "UNSUPPORTED_COMPENSATION_OP"),
+            ("UPDATE", "", "INVALID_PREIMAGE_METADATA"),
+            ("UPDATE", "*", "INVALID_PREIMAGE_METADATA"),
+        ]
+        for op_name, plant_val, expected_err in bad_cases:
+            with self.subTest(op=op_name, plant_id=plant_val):
+                act = self._make_action()
+                tx, _ = self.tx_svc.plan_transaction(act.action_id, self.op_id)
+                tx.status = TransactionStatus.COMMITTED
+                tx.before_images = [
+                    {
+                        "table": "inventory", "pk_column": "sku", "pk_value": "SKU-1",
+                        "plant_id": plant_val, "has_plant_col": True, "op": op_name,
+                        "before_row": {"sku": "SKU-1", "plant_id": "plant_mumbai", "reorder_point": 50, "quantity": 120, "location": "A-1"},
+                    }
+                ]
+                self.tx_repo.save(tx)
+                with self.assertRaises(ExecutionGatewayException) as ctx:
+                    self.gw.rollback_transaction(tx.transaction_id, self.pm_id)
+                self.assertEqual(ctx.exception.code, "ROLLBACK_FAILED")
+                failed_steps = ctx.exception.details.get("failed_steps", [])
+                self.assertTrue(any(expected_err in str(s.get("error", "")) for s in failed_steps), failed_steps)
+                self.assertEqual(self.tx_repo.get_by_id(tx.transaction_id, "tenant_a").status, TransactionStatus.ROLLBACK_FAILED)
+        with sqlite3.connect(self.op_db) as conn:
+            self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_mumbai'").fetchone()[0], 50)
+
+    # 22. STRICT_EQ, POST-COMMIT READ-BACK MISMATCH & SERVER LIFESPAN PROD GUARD
+    def test_22_post_commit_readback_strict_eq_and_server_lifespan_blocks_simulator_in_prod(self):
+        self.assertFalse(_strict_eq(True, 1))
+        self.assertFalse(_strict_eq(False, 0))
+        self.assertTrue(_strict_eq(1, 1))
+        self.assertTrue(_strict_eq(True, True))
+
+        # Simulate external row tamper between commit and POST_COMMIT read-back
+        self._connect_rw()
+        act = self._make_action(params={"sku": "SKU-1", "new_reorder_point": 68})
+        tx, _ = self.tx_svc.plan_transaction(act.action_id, self.op_id)
+        self.tx_repo.update_status(tx.transaction_id, "tenant_a", TransactionStatus.READY)
+        rec_conn = self.conn_reg.list_for_session("tenant_a", "ws_a", "sess_a")[-1]
+        _, real_eng, _, _ = self.db_gw.manager.get_connection(
+            tenant_id=rec_conn.tenant_id,
+            workspace_id=rec_conn.workspace_id,
+            session_id=rec_conn.session_id,
+            connection_id=rec_conn.connection_id,
+        )
+        from contextlib import contextmanager
+        orig_begin = real_eng.begin
+        orig_connect = real_eng.connect
+        tx_state = {"committed": False}
+        op_db_path = self.op_db
+
+        @contextmanager
+        def _flagged_begin():
+            with orig_begin() as c:
+                yield c
+            tx_state["committed"] = True
+
+        def _tampering_connect():
+            if tx_state["committed"]:
+                with sqlite3.connect(op_db_path) as c:
+                    c.execute("UPDATE inventory SET reorder_point = 999 WHERE sku='SKU-1' AND plant_id='plant_mumbai'")
+                    c.commit()
+            return orig_connect()
+
+        with (
+            patch.object(real_eng, "begin", side_effect=_flagged_begin),
+            patch.object(real_eng, "connect", side_effect=_tampering_connect),
+        ):
+            with self.assertRaises(ExecutionGatewayException) as ctx_pc:
+                self.gw.execute_transaction(tx.transaction_id, self.pm_id)
+        self.assertEqual(ctx_pc.exception.code, "POST_COMMIT_VERIFICATION_FAILED")
+        # Write already committed, so status MUST be FAILED_OR_UNKNOWN (never FAILED)
+        self.assertEqual(
+            self.tx_repo.get_by_id(tx.transaction_id, "tenant_a").status,
+            TransactionStatus.FAILED_OR_UNKNOWN,
+        )
+
+        # Real server.lifespan MUST NOT launch factory simulator when IS_PRODUCTION=True even if SAGE_SIMULATOR_ENABLED=True
+        class _FakeBus:
+            def start(self):
+                pass
+
+            async def stop(self):
+                pass
+
+        async def _run_lifespan():
+            with (
+                patch.object(config_mod, "IS_PRODUCTION", True),
+                patch.object(config_mod, "SAGE_SIMULATOR_ENABLED", True),
+                patch.object(server_mod, "verify_production_boot_guards"),
+                patch.object(server_mod, "get_event_bus", return_value=_FakeBus()),
+                patch.object(server_mod.auth_session_service, "start_background_workers"),
+                patch.object(server_mod.auth_session_service, "stop_background_workers"),
+                patch.object(server_mod, "run_factory_simulation_loop") as mock_sim,
+            ):
+                async with server_mod.lifespan(server_mod.app):
+                    pass
+                mock_sim.assert_not_called()
+
+        asyncio.run(_run_lifespan())
 
 
 if __name__ == "__main__":

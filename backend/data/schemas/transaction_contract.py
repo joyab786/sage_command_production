@@ -251,6 +251,7 @@ class TransactionPlan(BaseModel):
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
     provenance: Optional[Dict[str, Any]] = None
+    bound_action_hash: Optional[str] = Field(default=None, description="SHA-256 hash of bound Action captured at planning time")
     transaction_plan_hash: Optional[str] = Field(default=None, description="SHA-256 integrity fingerprint")
 
     # Invariants strictly enforced
@@ -298,6 +299,7 @@ class TransactionPlan(BaseModel):
             "action_id": self.action_id,
             "action_type": self.action_type,
             "action_version": self.action_version,
+            "bound_action_hash": self.bound_action_hash,
             "tenant_id": self.tenant_id,
             "workspace_id": self.workspace_id,
             "session_id": self.session_id,
