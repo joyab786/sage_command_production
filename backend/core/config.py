@@ -42,6 +42,22 @@ raw_jwt_algs = os.getenv("SAGE_JWT_ALGORITHMS", "HS256")
 SAGE_JWT_ALGORITHMS = [a.strip() for a in raw_jwt_algs.split(",") if a.strip()]
 SAGE_AUTH_SESSION_CLAIM = os.getenv("SAGE_AUTH_SESSION_CLAIM", "session_id").strip()
 
+# --- PERSISTENT JWT & SESSION REVOCATION CONFIGURATION (Phase P1) ---
+# Production MUST configure PostgreSQL via SAGE_AUTH_REVOCATION_DB_URL (no implicit SQLite fallback in prod).
+SAGE_AUTH_REVOCATION_DB_URL = os.getenv(
+    "SAGE_AUTH_REVOCATION_DB_URL",
+    "" if IS_PRODUCTION else "sqlite:///sage_auth_revocation.sqlite",
+).strip()
+SAGE_AUTH_CLUSTER_MODE = os.getenv("SAGE_AUTH_CLUSTER_MODE", "false").lower() in ("true", "1", "yes")
+SAGE_AUTH_DB_TIMEOUT_MS = int(os.getenv("SAGE_AUTH_DB_TIMEOUT_MS", 2000))
+# Default 0 = direct authoritative DB read on every authenticated request (strict consistency).
+SAGE_AUTH_CACHE_TTL_SECONDS = int(os.getenv("SAGE_AUTH_CACHE_TTL_SECONDS", 0))
+SAGE_AUTH_CACHE_MAXSIZE = int(os.getenv("SAGE_AUTH_CACHE_MAXSIZE", 10000))
+SAGE_JWT_MAX_TTL_SECONDS = int(os.getenv("SAGE_JWT_MAX_TTL_SECONDS", 900))
+SAGE_JWT_LEEWAY_SECONDS = int(os.getenv("SAGE_JWT_LEEWAY_SECONDS", 30))
+SAGE_AUTH_CLOCK_SKEW_GRACE_SECONDS = int(os.getenv("SAGE_AUTH_CLOCK_SKEW_GRACE_SECONDS", 300))
+SAGE_WS_REAUTH_INTERVAL_SECONDS = int(os.getenv("SAGE_WS_REAUTH_INTERVAL_SECONDS", 15))
+
 
 # --- REQUEST & RESOURCE BOUNDARIES ---
 SAGE_MAX_REQUEST_SIZE = int(os.getenv("SAGE_MAX_REQUEST_SIZE", 10 * 1024 * 1024))  # 10 MB default limit

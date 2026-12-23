@@ -1,0 +1,111 @@
+name: Auth Revocation P1 (SQLite + PostgreSQL 16)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/auth-revocation
+
+permissions:
+  contents: read
+
+jobs:
+  auth-revocation-p1:
+    name: Auth Revocation P1 (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.14"]
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: sage_auth_ci
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d sage_auth_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      SAGE_ENV: test
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+      TEST_POSTGRES_AUTH_URL: "postgresql+psycopg2://postgres@127.0.0.1:5432/sage_auth_ci"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          allow-prereleases: false
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc libpq-dev
+
+      - name: Install declared backend and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-cache-dir -r backend/requirements.txt -r backend/requirements-dev.txt
+
+      - name: Record runtime and dependency versions
+        run: |
+          mkdir -p artifacts/py-${{ matrix.python-version }}
+          python --version | tee artifacts/py-${{ matrix.python-version }}/python-version.txt
+          pip freeze | tee artifacts/py-${{ matrix.python-version }}/pip-freeze.txt
+
+      - name: Run P1 AuthSessionRepository tests (SQLite + PostgreSQL 16)
+        id: p1_repo
+        env:
+          PYTHONPATH: "${{ github.workspace }}"
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=long \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-auth-p1.xml \
+            backend/test_auth_session_repository.py \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/auth-p1.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Run Batch 1 security closure regression suite
+        id: batch1_check
+        env:
+          PYTHONPATH: "${{ github.workspace }}"
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=short \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-batch1-regressions.xml \
+            backend/test_v3_batch1_identity_authz.py \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/batch1-regressions.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Upload P1 artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: auth-revocation-p1-py-${{ matrix.python-version }}
+          path: artifacts/py-${{ matrix.python-version }}/
+          retention-days: 30
+
+      - name: Enforce pass status
+        run: |
+          echo "P1 repo exit:  ${{ steps.p1_repo.outputs.exit_code }}"
+          echo "Batch 1 exit:  ${{ steps.batch1_check.outputs.exit_code }}"
+          if [ "${{ steps.p1_repo.outputs.exit_code }}" != "0" ] || \
+             [ "${{ steps.batch1_check.outputs.exit_code }}" != "0" ]; then
+            exit 1
+          fi
