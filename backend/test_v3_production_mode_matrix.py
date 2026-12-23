@@ -203,14 +203,14 @@ class TestV3ProductionModeMatrix(unittest.TestCase):
 
     def test_05_security_headers_on_422_validation_error(self):
         """Security headers present on 422 Unprocessable Entity responses."""
-        token = make_jwt(roles=["operator", "manager"])
+        token = make_jwt(roles=["administrator"])
         res = self.client.post("/api/v3/database/connections", json={"invalid": "payload"}, headers={"Authorization": f"Bearer {token}"})
         self.assertEqual(res.status_code, 422)
         self._assert_security_headers(res)
 
     def test_06_security_headers_on_501_not_implemented(self):
         """Security headers present on 501 Not Implemented responses."""
-        token = make_jwt(roles=["operator", "manager"])
+        token = make_jwt(roles=["administrator"])
         res = self.client.post("/api/v3/database/connections/conn_any/rotate-credentials", headers={"Authorization": f"Bearer {token}"})
         self.assertEqual(res.status_code, 501)
         self._assert_security_headers(res)
@@ -243,7 +243,9 @@ class TestV3ProductionModeMatrix(unittest.TestCase):
         op_token = make_jwt(roles=["operator"])
         res = self.client.post("/api/v3/database/connections/conn_test/revoke", headers={"Authorization": f"Bearer {op_token}"})
         self.assertEqual(res.status_code, 403)
-        self.assertIn("Role clearance 'MANAGER' is required", res.text)
+        detail = res.json()["detail"]
+        self.assertEqual(detail["reason_code"], "INSUFFICIENT_ROLE_PERMISSIONS")
+        self.assertEqual(detail["required_permission"], "database.connection.admin")
 
     # =========================================================================
     # 4. DATABASE ROUTES CANONICAL LIFECYCLE
@@ -471,7 +473,9 @@ class TestV3ProductionModeMatrix(unittest.TestCase):
         # Attempt an admin revoke operation using client header escalation
         res = self.client.post("/api/v3/database/connections/conn_test/revoke", headers=malicious_headers)
         self.assertEqual(res.status_code, 403)
-        self.assertIn("Role clearance 'MANAGER' is required", res.text)
+        detail = res.json()["detail"]
+        self.assertEqual(detail["reason_code"], "INSUFFICIENT_ROLE_PERMISSIONS")
+        self.assertEqual(detail["required_permission"], "database.connection.admin")
 
     # =========================================================================
     # 7. SSRF IN PRODUCTION
@@ -479,7 +483,7 @@ class TestV3ProductionModeMatrix(unittest.TestCase):
 
     def test_17_ssrf_rejects_forbidden_targets_in_production(self):
         """Reject private IP, loopback, link-local, file://, unix socket in connection string."""
-        token = make_jwt()
+        token = make_jwt(roles=["administrator"])
         headers = {"Authorization": f"Bearer {token}"}
 
         targets = [
@@ -517,7 +521,7 @@ class TestV3ProductionModeMatrix(unittest.TestCase):
 
     def test_18_error_contract_consistency(self):
         """Verify error contract format consistency across status codes."""
-        token = make_jwt()
+        token = make_jwt(roles=["administrator"])
         headers = {"Authorization": f"Bearer {token}"}
 
         # 400 Bad Request

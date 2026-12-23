@@ -1146,11 +1146,23 @@ def test_api_analyze_success(test_client):
     }
 
     with patch("services.authorization_service.authorization_service.evaluate", return_value=_allow_decision("sensor_fusion.analyze")):
-        resp = test_client.post(
-            "/api/v3/sensor-fusion/analyze",
-            json=payload,
-            headers={"Authorization": "Bearer dev_token", "X-Tenant-ID": "tenant_default"}
+        from core.auth import get_current_identity
+        server.app.dependency_overrides[get_current_identity] = lambda: Identity(
+            user_id="sf_analyst",
+            tenant_id="tenant_default",
+            workspace_id="workspace_default",
+            roles=["ANALYST"],
+            assigned_plants=["PLANT-01"],
+            status="ACTIVE",
         )
+        try:
+            resp = test_client.post(
+                "/api/v3/sensor-fusion/analyze",
+                json=payload,
+                headers={"Authorization": "Bearer dev_token", "X-Tenant-ID": "tenant_default"}
+            )
+        finally:
+            server.app.dependency_overrides.pop(get_current_identity, None)
     assert resp.status_code == 200
     data = resp.json()
     assert data["target_entity_id"] == "MCH-PUMP-01"

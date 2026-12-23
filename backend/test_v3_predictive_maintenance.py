@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from backend.server import app
 from backend.core.auth import Identity, get_current_identity
+from backend.data.schemas.authorization_contract import AuthzDecisionEffect
 from backend.data.schemas.predictive_maintenance_contract import (
     MaintenanceRiskAssessment,
     RiskLevel,
@@ -325,7 +326,7 @@ class TestPredictiveMaintenanceAPI:
              patch(f"{module_name}.predictive_maintenance_service") as mock_service:
              
             decision_mock = MagicMock()
-            decision_mock.is_allowed.return_value = True
+            decision_mock.effect = AuthzDecisionEffect.ALLOW
             mock_auth.evaluate.return_value = decision_mock
             
             mock_service.analyze_asset.return_value = MaintenanceRiskAssessment(
@@ -355,7 +356,7 @@ class TestPredictiveMaintenanceAPI:
              patch(f"{module_name}.authorization_service") as mock_auth:
              
             decision_mock = MagicMock()
-            decision_mock.is_allowed.return_value = False
+            decision_mock.effect = AuthzDecisionEffect.DENY
             decision_mock.reason = "Denied"
             mock_auth.evaluate.return_value = decision_mock
             
@@ -378,7 +379,7 @@ class TestPredictiveMaintenanceAPI:
              patch(f"{module_name}.predictive_maintenance_repository") as mock_repo:
              
             decision_mock = MagicMock()
-            decision_mock.is_allowed.return_value = True
+            decision_mock.effect = AuthzDecisionEffect.ALLOW
             mock_auth.evaluate.return_value = decision_mock
             
             mock_repo.get_assessment.return_value = MaintenanceRiskAssessment(
@@ -403,7 +404,7 @@ class TestPredictiveMaintenanceAPI:
              patch(f"{module_name}.predictive_maintenance_repository") as mock_repo:
              
             decision_mock = MagicMock()
-            decision_mock.is_allowed.return_value = True
+            decision_mock.effect = AuthzDecisionEffect.ALLOW
             mock_auth.evaluate.return_value = decision_mock
             
             mock_repo.get_assessment.return_value = None
@@ -423,7 +424,7 @@ class TestPredictiveMaintenanceAPI:
              patch(f"{module_name}.predictive_maintenance_repository") as mock_repo:
              
             decision_mock = MagicMock()
-            decision_mock.is_allowed.return_value = True
+            decision_mock.effect = AuthzDecisionEffect.ALLOW
             mock_auth.evaluate.return_value = decision_mock
             
             mock_repo.query_assessments.return_value = [

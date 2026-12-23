@@ -24,6 +24,13 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v3/blast-radius", tags=["Blast-Radius Intelligence"])
 
+def _safe_authz_detail(reason: object) -> str:
+    """Serialize authorization denial reasons safely as JSON strings."""
+    if isinstance(reason, str) and reason.strip():
+        return reason
+    return "Authorization denied."
+
+
 class AnalyzeBlastRadiusRequest(BaseModel):
     source_entity_id: str
     source_incident_id: Optional[str] = None
@@ -48,7 +55,7 @@ def analyze_blast_radius(
     )
     decision = authorization_service.evaluate(ctx)
     if decision.effect != AuthzDecisionEffect.ALLOW:
-        raise HTTPException(status_code=403, detail=decision.reason)
+        raise HTTPException(status_code=403, detail=_safe_authz_detail(decision.reason))
         
     analysis = blast_radius_service.analyze_impact(
         identity=identity,
@@ -78,7 +85,7 @@ def get_analysis(
     )
     decision = authorization_service.evaluate(ctx)
     if decision.effect != AuthzDecisionEffect.ALLOW:
-        raise HTTPException(status_code=403, detail=decision.reason)
+        raise HTTPException(status_code=403, detail=_safe_authz_detail(decision.reason))
         
     analysis = blast_radius_repository.get_analysis(analysis_id, identity.tenant_id)
     if not analysis:

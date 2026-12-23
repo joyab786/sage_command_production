@@ -23,6 +23,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v3/predictive-maintenance", tags=["Predictive Maintenance Intelligence"])
 
 
+def _safe_authz_detail(reason: object) -> str:
+    """Serialize authorization denial reasons safely as JSON strings."""
+    if isinstance(reason, str) and reason.strip():
+        return reason
+    return "Authorization denied."
+
+
 class AnalyzeAssetRequest(BaseModel):
     asset_id: str
     prediction_horizon: str = "P7D"
@@ -45,7 +52,7 @@ def analyze_asset(
     )
     decision = authorization_service.evaluate(ctx)
     if decision.effect != AuthzDecisionEffect.ALLOW:
-        raise HTTPException(status_code=403, detail=decision.reason)
+        raise HTTPException(status_code=403, detail=_safe_authz_detail(decision.reason))
         
     analysis = predictive_maintenance_service.analyze_asset(
         identity=identity,
@@ -73,7 +80,7 @@ def get_assessment(
     )
     decision = authorization_service.evaluate(ctx)
     if decision.effect != AuthzDecisionEffect.ALLOW:
-        raise HTTPException(status_code=403, detail=decision.reason)
+        raise HTTPException(status_code=403, detail=_safe_authz_detail(decision.reason))
         
     assessment = predictive_maintenance_repository.get_assessment(assessment_id, identity.tenant_id)
     if not assessment:
@@ -100,7 +107,7 @@ def list_assessments(
     )
     decision = authorization_service.evaluate(ctx)
     if decision.effect != AuthzDecisionEffect.ALLOW:
-        raise HTTPException(status_code=403, detail=decision.reason)
+        raise HTTPException(status_code=403, detail=_safe_authz_detail(decision.reason))
         
     assessments = predictive_maintenance_repository.query_assessments(
         tenant_id=identity.tenant_id,

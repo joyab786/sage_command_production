@@ -609,7 +609,8 @@ class TestV3SessionFailClosed(unittest.TestCase):
             session_id="session_dev_user_001",
             roles=["operator"],
             assigned_plants=["plant_01"],
-            clearance_level=2
+            clearance_level=2,
+            status="ACTIVE"
         )
 
         dec = autonomy_service.evaluate_autonomy(
@@ -655,7 +656,8 @@ class TestV3SessionFailClosed(unittest.TestCase):
             session_id="session_dev_user_001",
             roles=["operator"],
             assigned_plants=["plant_01"],
-            clearance_level=2
+            clearance_level=2,
+            status="ACTIVE"
         )
 
         for cap in ("EXECUTE_SQL", "EXECUTE_COMMAND", "CONTROL_PLC", "CONTROL_SCADA"):
@@ -723,7 +725,7 @@ class TestV3SessionFailClosed(unittest.TestCase):
         )
         conn_id = ctx.connection_id
 
-        # Manager with Session B attempts to revoke -> 403 Forbidden
+        # Manager with Session B attempts to revoke -> 403 Forbidden (lacks database.connection.admin)
         token_b = self._create_jwt({
             "sub": "mgr_session_b",
             "roles": ["manager"],
@@ -732,7 +734,32 @@ class TestV3SessionFailClosed(unittest.TestCase):
         headers_b = {"Authorization": f"Bearer {token_b}"}
         resp = self.client.post(f"/api/v3/database/connections/{conn_id}/revoke", headers=headers_b)
         self.assertEqual(resp.status_code, 403)
-        self.assertEqual(resp.json().get("error", {}).get("code"), "AUTHORIZATION_DENIED")
+        detail = resp.json().get("detail", {})
+        self.assertEqual(detail.get("reason_code"), "INSUFFICIENT_ROLE_PERMISSIONS")
+        self.assertEqual(detail.get("required_permission"), "database.connection.admin")
+
+        # Defense-in-depth: gateway layer also blocks non-admin cross-session revocation
+        try:
+            from gateway.db_gateway import db_gateway, GatewayAuthorizationError
+        except ImportError:
+            from backend.gateway.db_gateway import db_gateway, GatewayAuthorizationError
+        non_admin_ident = auth_mod.Identity(
+            user_id="mgr_session_b",
+            tenant_id="tenant_default",
+            workspace_id="workspace_default",
+            session_id="session_B_intruder",
+            roles=["manager"],
+            status="ACTIVE"
+        )
+        with self.assertRaises(GatewayAuthorizationError) as gw_ctx:
+            db_gateway.revoke_canonical(
+                tenant_id="tenant_default",
+                workspace_id="workspace_default",
+                session_id="session_B_intruder",
+                connection_id=conn_id,
+                identity=non_admin_ident
+            )
+        self.assertEqual(gw_ctx.exception.status_code, 403)
 
     def test_admin_override_can_revoke_across_sessions_audited(self):
         """Administrator role can revoke a connection across sessions within tenant (audited override)."""
@@ -973,6 +1000,9 @@ print("PASS_FAIL_CLOSED")
              patch.object(auth_mod, "SAGE_AUTH_ISSUER", valid_issuer), \
              patch.object(auth_mod, "SAGE_AUTH_AUDIENCE", valid_audience), \
              patch.object(auth_mod, "SAGE_SECRET_KEY", valid_prod_key), \
+             patch.object(auth_mod, "SAGE_JWT_ALGORITHMS", ["HS256"]), \
+             patch.object(auth_mod, "SAGE_DEBUG", False), \
+             patch.object(auth_mod, "SAGE_ALLOWED_ORIGINS", ["https://app.sagecommand.io"]), \
              patch.object(auth_mod, "get_auth_provider", return_value=DummyVulnerableProvider(secret_key=valid_prod_key, issuer=valid_issuer, audience=valid_audience)):
             with self.assertRaises(RuntimeError) as ctx:
                 auth_mod.verify_production_boot_guards()
@@ -1264,7 +1294,7 @@ print("PASS_FAIL_CLOSED")
         ident_elevated = auth_mod.get_current_identity(req_elevate, credentials=None)
         self.assertEqual(ident_elevated.clearance_level, 1, "Client header X-Clearance-Level MUST NOT elevate clearance")
 
-        # 1. Own session OK (200)
+        # 1. Manager lacks database.connection.admin on HTTP route (403, no MANAGER shortcut)
         ctx_own = db_manager.create_connection(
             tenant_id="tenant_alpha",
             workspace_id="workspace_default",
@@ -1281,10 +1311,30 @@ print("PASS_FAIL_CLOSED")
             f"/api/v3/database/connections/{ctx_own.connection_id}/revoke",
             headers={"Authorization": f"Bearer {tok_own}"}
         )
-        self.assertEqual(resp_own.status_code, 200)
-        self.assertEqual(resp_own.json()["connection"]["status"], "REVOKED")
+        self.assertEqual(resp_own.status_code, 403)
+        self.assertEqual(resp_own.json()["detail"]["reason_code"], "INSUFFICIENT_ROLE_PERMISSIONS")
+        self.assertEqual(resp_own.json()["detail"]["required_permission"], "database.connection.admin")
 
-        # 2. Other session non-admin 403
+        # Gateway layer still permits own-session revoke when directly invoked by owner
+        from gateway.db_gateway import db_gateway, GatewayAPIException, GatewayAuthorizationError
+        owner_ident = auth_mod.Identity(
+            user_id="user_own_01",
+            tenant_id="tenant_alpha",
+            workspace_id="workspace_default",
+            session_id="session_own_01",
+            roles=["manager"],
+            status="ACTIVE"
+        )
+        revoked_info = db_gateway.revoke_canonical(
+            tenant_id="tenant_alpha",
+            workspace_id="workspace_default",
+            session_id="session_own_01",
+            connection_id=ctx_own.connection_id,
+            identity=owner_ident
+        )
+        self.assertEqual(revoked_info.status.value, "REVOKED")
+
+        # 2. Other session non-admin 403 (both HTTP RBAC and gateway session boundary)
         ctx_target = db_manager.create_connection(
             tenant_id="tenant_alpha",
             workspace_id="workspace_default",
@@ -1302,9 +1352,28 @@ print("PASS_FAIL_CLOSED")
             headers={"Authorization": f"Bearer {tok_other}"}
         )
         self.assertEqual(resp_other.status_code, 403)
-        self.assertEqual(resp_other.json()["error"]["code"], "AUTHORIZATION_DENIED")
+        self.assertEqual(resp_other.json()["detail"]["reason_code"], "INSUFFICIENT_ROLE_PERMISSIONS")
 
-        # 3. No session 400
+        other_ident = auth_mod.Identity(
+            user_id="user_other_mgr",
+            tenant_id="tenant_alpha",
+            workspace_id="workspace_default",
+            session_id="session_attacker",
+            roles=["manager"],
+            status="ACTIVE"
+        )
+        with self.assertRaises(GatewayAuthorizationError) as other_ctx:
+            db_gateway.revoke_canonical(
+                tenant_id="tenant_alpha",
+                workspace_id="workspace_default",
+                session_id="session_attacker",
+                connection_id=ctx_target.connection_id,
+                identity=other_ident
+            )
+        self.assertEqual(other_ctx.exception.status_code, 403)
+        self.assertEqual(other_ctx.exception.code.value, "AUTHORIZATION_DENIED")
+
+        # 3. No session: HTTP manager denied 403; gateway direct call enforces 400 MISSING_SESSION
         tok_no_sess = self._create_jwt({
             "sub": "user_no_session",
             "tenant_id": "tenant_alpha",
@@ -1314,10 +1383,29 @@ print("PASS_FAIL_CLOSED")
             f"/api/v3/database/connections/{ctx_target.connection_id}/revoke",
             headers={"Authorization": f"Bearer {tok_no_sess}"}
         )
-        self.assertEqual(resp_no_sess.status_code, 400)
-        self.assertEqual(resp_no_sess.json()["error"]["code"], "MISSING_SESSION")
+        self.assertEqual(resp_no_sess.status_code, 403)
+        self.assertEqual(resp_no_sess.json()["detail"]["reason_code"], "INSUFFICIENT_ROLE_PERMISSIONS")
 
-        # 4. Cross-tenant revoke returns 404 uniform response (same as unknown ID)
+        no_sess_ident = auth_mod.Identity(
+            user_id="user_no_session",
+            tenant_id="tenant_alpha",
+            workspace_id="workspace_default",
+            session_id=None,
+            roles=["manager"],
+            status="ACTIVE"
+        )
+        with self.assertRaises(GatewayAPIException) as no_sess_ctx:
+            db_gateway.revoke_canonical(
+                tenant_id="tenant_alpha",
+                workspace_id="workspace_default",
+                session_id=None,
+                connection_id=ctx_target.connection_id,
+                identity=no_sess_ident
+            )
+        self.assertEqual(no_sess_ctx.exception.status_code, 400)
+        self.assertEqual(no_sess_ctx.exception.code.value, "MISSING_SESSION")
+
+        # 4. Cross-tenant revoke by administrator returns 404 uniform response (same as unknown ID)
         tok_cross_admin = self._create_jwt({
             "sub": "admin_other_tenant",
             "tenant_id": "tenant_foreign",
@@ -1353,7 +1441,7 @@ print("PASS_FAIL_CLOSED")
         self.assertEqual(resp_override.status_code, 200)
         self.assertEqual(resp_override.json()["connection"]["status"], "REVOKED")
 
-        # 6. Clearance_level 3 in another tenant also returns uniform 404
+        # 6. Clearance_level 3 bypass removed: non-admin foreign caller is denied 403
         ctx_target2 = db_manager.create_connection(
             tenant_id="tenant_alpha",
             workspace_id="workspace_default",
@@ -1371,8 +1459,8 @@ print("PASS_FAIL_CLOSED")
             f"/api/v3/database/connections/{ctx_target2.connection_id}/revoke",
             headers={"Authorization": f"Bearer {tok_cleared_foreign}"}
         )
-        self.assertEqual(resp_cleared_foreign.status_code, 404)
-        self.assertEqual(resp_cleared_foreign.json()["error"]["code"], "CONNECTION_NOT_FOUND")
+        self.assertEqual(resp_cleared_foreign.status_code, 403)
+        self.assertEqual(resp_cleared_foreign.json()["detail"]["reason_code"], "INSUFFICIENT_ROLE_PERMISSIONS")
 
         # 7. Explicit tenant parameter mismatch keeps 403
         from gateway.db_gateway import db_gateway, GatewayAuthorizationError

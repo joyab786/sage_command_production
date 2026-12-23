@@ -1421,9 +1421,12 @@ class TestApiRoutesAndAuthorization:
         # Mock auth dependency
         mock_user = Identity(
             tenant_id="tenant_acme",
+            workspace_id="ws_main",
             user_id="user_analyst",
             roles=["ANALYST"],
             permissions=["decision_engine.evaluate", "decision_engine.read"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: mock_user
 
@@ -1440,9 +1443,12 @@ class TestApiRoutesAndAuthorization:
     def test_127_post_evaluate_tenant_spoofing_rejected(self, client, sample_request):
         mock_user = Identity(
             tenant_id="tenant_evil",
+            workspace_id="ws_main",
             user_id="user_attacker",
             roles=["ANALYST"],
             permissions=["decision_engine.evaluate"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: mock_user
 
@@ -1458,9 +1464,12 @@ class TestApiRoutesAndAuthorization:
     def test_128_post_evaluate_plant_isolation_enforced(self, client, sample_request):
         mock_user = Identity(
             tenant_id="tenant_acme",
+            workspace_id="ws_main",
             user_id="user_operator",
+            roles=["ANALYST"],
             assigned_plants=["PLANT_99"],  # Not authorized for PLANT_01
             permissions=["decision_engine.evaluate"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: mock_user
 
@@ -1475,8 +1484,12 @@ class TestApiRoutesAndAuthorization:
     def test_129_get_decision_evaluation_by_id_success(self, client, sample_request):
         mock_user = Identity(
             tenant_id="tenant_acme",
+            workspace_id="ws_main",
             user_id="user_viewer",
+            roles=["ANALYST"],
             permissions=["decision_engine.evaluate", "decision_engine.read"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: mock_user
 
@@ -1493,8 +1506,12 @@ class TestApiRoutesAndAuthorization:
     def test_130_get_decision_evaluation_nonexistent_returns_404(self, client):
         mock_user = Identity(
             tenant_id="tenant_acme",
+            workspace_id="ws_main",
             user_id="user_viewer",
+            roles=["VIEWER"],
             permissions=["decision_engine.read"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: mock_user
 
@@ -1507,13 +1524,21 @@ class TestApiRoutesAndAuthorization:
     def test_131_get_decision_evaluation_cross_tenant_returns_404(self, client, sample_request):
         mock_user_acme = Identity(
             tenant_id="tenant_acme",
+            workspace_id="ws_main",
             user_id="user_viewer",
+            roles=["ANALYST"],
             permissions=["decision_engine.evaluate", "decision_engine.read"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         mock_user_other = Identity(
             tenant_id="tenant_other",
+            workspace_id="ws_other",
             user_id="user_viewer_other",
+            roles=["VIEWER"],
             permissions=["decision_engine.read"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: mock_user_acme
 
@@ -1531,8 +1556,12 @@ class TestApiRoutesAndAuthorization:
     def test_132_list_decisions_endpoint(self, client, sample_request):
         mock_user = Identity(
             tenant_id="tenant_acme",
+            workspace_id="ws_main",
             user_id="user_viewer",
+            roles=["ANALYST"],
             permissions=["decision_engine.evaluate", "decision_engine.read"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: mock_user
 
@@ -1549,8 +1578,12 @@ class TestApiRoutesAndAuthorization:
     def test_133_get_alternatives_endpoint(self, client, sample_request):
         mock_user = Identity(
             tenant_id="tenant_acme",
+            workspace_id="ws_main",
             user_id="user_viewer",
+            roles=["ANALYST"],
             permissions=["decision_engine.evaluate", "decision_engine.read"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: mock_user
 
@@ -1569,8 +1602,12 @@ class TestApiRoutesAndAuthorization:
     def test_134_get_evidence_endpoint(self, client, sample_request):
         mock_user = Identity(
             tenant_id="tenant_acme",
+            workspace_id="ws_main",
             user_id="user_viewer",
+            roles=["ANALYST"],
             permissions=["decision_engine.evaluate", "decision_engine.read"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: mock_user
 
@@ -1589,8 +1626,12 @@ class TestApiRoutesAndAuthorization:
     def test_135_get_audit_ledger_endpoint(self, client, sample_request):
         mock_user = Identity(
             tenant_id="tenant_acme",
+            workspace_id="ws_main",
             user_id="user_viewer",
+            roles=["ANALYST"],
             permissions=["decision_engine.evaluate", "decision_engine.read"],
+            assigned_plants=["PLANT_01"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: mock_user
 

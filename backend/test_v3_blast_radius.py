@@ -18,7 +18,7 @@ from backend.data.schemas.blast_radius_contract import (
 )
 from backend.services.knowledge_graph_service import KnowledgeGraphService
 from backend.core.auth import Identity, get_current_identity
-from backend.data.schemas.authorization_contract import AuthorizationDecision
+from backend.data.schemas.authorization_contract import AuthorizationDecision, AuthzDecisionEffect
 
 @pytest.fixture
 def mock_repo():
@@ -301,7 +301,7 @@ class TestBlastRadiusAPI:
              patch(f"{module_name}.blast_radius_service") as mock_service:
              
             decision_mock = MagicMock()
-            decision_mock.is_allowed.return_value = True
+            decision_mock.effect = AuthzDecisionEffect.ALLOW
             mock_auth.evaluate.return_value = decision_mock
             
             mock_service.analyze_impact.return_value = BlastRadiusAnalysis(
@@ -330,7 +330,7 @@ class TestBlastRadiusAPI:
              patch(f"{module_name}.authorization_service") as mock_auth:
              
             decision_mock = MagicMock()
-            decision_mock.is_allowed.return_value = False
+            decision_mock.effect = AuthzDecisionEffect.DENY
             decision_mock.reason = "Denied"
             mock_auth.evaluate.return_value = decision_mock
             

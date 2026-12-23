@@ -344,7 +344,14 @@ class TestV3ActionAPI(unittest.TestCase):
         # Override identity to simulate Tenant B request
         from core.auth import get_current_identity
         async def mock_identity_b():
-            return Identity(user_id="user_b", tenant_id="tenant_competitor_beta", roles=["manager"])
+            return Identity(
+                user_id="user_b",
+                tenant_id="tenant_competitor_beta",
+                workspace_id="workspace_default",
+                roles=["VIEWER"],
+                assigned_plants=["plant_01"],
+                status="ACTIVE",
+            )
 
         app.dependency_overrides[get_current_identity] = mock_identity_b
         try:
@@ -470,6 +477,7 @@ class TestV3ActionAPI(unittest.TestCase):
             roles=["operator"],
             assigned_plants=["plant_001"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         # 2. propose_action within trusted autonomy context

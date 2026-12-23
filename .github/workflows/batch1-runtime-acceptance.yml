@@ -49,6 +49,19 @@ jobs:
           python --version | tee artifacts/py-${{ matrix.python-version }}/python-version.txt
           pip freeze | tee artifacts/py-${{ matrix.python-version }}/pip-freeze.txt
 
+      - name: Run new Batch 1 regression tests
+        id: batch1_regressions
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=long \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-batch1-regressions.xml \
+            backend/test_v3_batch1_identity_authz.py \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/batch1-regressions.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          echo "BATCH1_REGRESSIONS_EXIT=$rc"
+
       - name: Run required Batch 1 test suites
         id: required_tests
         run: |
@@ -103,6 +116,8 @@ jobs:
 
       - name: Run complete backend test suite
         id: full_suite
+        env:
+          PYTHONPATH: "${{ github.workspace }}"
         run: |
           set +e
           set -o pipefail
@@ -124,10 +139,12 @@ jobs:
 
       - name: Enforce overall pass status
         run: |
-          echo "Required exit: ${{ steps.required_tests.outputs.exit_code }}"
-          echo "Related exit:  ${{ steps.related_tests.outputs.exit_code }}"
-          echo "Full exit:     ${{ steps.full_suite.outputs.exit_code }}"
-          if [ "${{ steps.required_tests.outputs.exit_code }}" != "0" ] || \
+          echo "Batch 1 regressions exit: ${{ steps.batch1_regressions.outputs.exit_code }}"
+          echo "Required exit:            ${{ steps.required_tests.outputs.exit_code }}"
+          echo "Related exit:             ${{ steps.related_tests.outputs.exit_code }}"
+          echo "Full exit:                ${{ steps.full_suite.outputs.exit_code }}"
+          if [ "${{ steps.batch1_regressions.outputs.exit_code }}" != "0" ] || \
+             [ "${{ steps.required_tests.outputs.exit_code }}" != "0" ] || \
              [ "${{ steps.related_tests.outputs.exit_code }}" != "0" ] || \
              [ "${{ steps.full_suite.outputs.exit_code }}" != "0" ]; then
             echo "One or more test suites failed."

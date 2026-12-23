@@ -255,22 +255,23 @@ class JWTAuthenticationProvider(AuthenticationProvider):
     """
     def __init__(
         self,
-        secret_key: str = SAGE_SECRET_KEY,
+        secret_key: Optional[str] = None,
         algorithms: Optional[List[str]] = None,
-        issuer: Optional[str] = SAGE_AUTH_ISSUER,
-        audience: Optional[str] = SAGE_AUTH_AUDIENCE,
+        issuer: Optional[str] = None,
+        audience: Optional[str] = None,
         session_claim: Optional[str] = None
     ):
-        self.secret_key = secret_key
-        raw_algs = algorithms or SAGE_JWT_ALGORITHMS or ["HS256"]
+        self.secret_key = SAGE_SECRET_KEY if secret_key is None else secret_key
+        raw_algs = SAGE_JWT_ALGORITHMS if algorithms is None else algorithms
+        raw_algs = raw_algs or ["HS256"]
         if IS_PRODUCTION:
             self.algorithms = [a.strip() for a in raw_algs if a.strip().lower() not in ("none", "rs256")]
             if not self.algorithms:
                 self.algorithms = ["HS256"]
         else:
             self.algorithms = [a.strip() for a in raw_algs if a.strip().lower() != "none"]
-        self.issuer = issuer
-        self.audience = audience
+        self.issuer = SAGE_AUTH_ISSUER if issuer is None else issuer
+        self.audience = SAGE_AUTH_AUDIENCE if audience is None else audience
         self.session_claim = session_claim or SAGE_AUTH_SESSION_CLAIM or "session_id"
 
     def authenticate_token(self, token: str) -> Identity:
@@ -692,13 +693,16 @@ def is_plant_authorized(identity: Identity, plant_id: Optional[str]) -> bool:
 def verify_production_boot_guards() -> None:
     """
     Production Startup Boot Guard.
-    Refuses to boot in production unless all production auth & security invariants are satisfied:
-    - Auth is enabled (SAGE_AUTH_ENABLED is True)
-    - Auth provider is JWT (SAGE_AUTH_PROVIDER == "jwt")
-    - SAGE_AUTH_ISSUER and SAGE_AUTH_AUDIENCE are non-empty
-    - SAGE_SECRET_KEY is not the default literal and is at least 32 bytes (256 bits)
-    - SAGE_JWT_ALGORITHMS is HS256 only ("none" strictly forbidden)
-    - DEV_MOCK_TOKENS are unreachable
+    Refuses to boot in production unless all production auth & security invariants are satisfied
+    in this deterministic validation order:
+    1. Auth is enabled (SAGE_AUTH_ENABLED is True)
+    2. Auth provider is JWT (SAGE_AUTH_PROVIDER == "jwt")
+    3. SAGE_SECRET_KEY is configured non-empty, not the default dev literal, and >= 32 bytes
+    4. SAGE_AUTH_ISSUER and SAGE_AUTH_AUDIENCE are non-empty
+    5. SAGE_JWT_ALGORITHMS is non-empty and HS256 only ("none" and RS256 explicitly rejected)
+    6. SAGE_DEBUG is False
+    7. SAGE_ALLOWED_ORIGINS contains no wildcard "*"
+    8. Active provider is JWTAuthenticationProvider and rejects all DEV_MOCK_TOKENS
     In non-production (development/test), issues a clear startup warning.
     """
     if not IS_PRODUCTION:
@@ -713,18 +717,18 @@ def verify_production_boot_guards() -> None:
     if SAGE_AUTH_PROVIDER != "jwt":
         raise RuntimeError("Production boot guard failed: SAGE_AUTH_PROVIDER must be 'jwt' in production.")
 
-    # 3. Issuer and Audience set
+    # 3. Effective signing key is configured non-empty, not the default literal, and >= 32 bytes
+    default_dev_key = "sagecommand_default_dev_secret_key_change_in_production"
+    if not SAGE_SECRET_KEY or not SAGE_SECRET_KEY.strip() or SAGE_SECRET_KEY == default_dev_key:
+        raise RuntimeError("Production boot guard failed: SAGE_SECRET_KEY must be configured non-empty and cannot use the default dev literal in production.")
+    if len(SAGE_SECRET_KEY.encode("utf-8")) < 32:
+        raise RuntimeError("Production boot guard failed: SAGE_SECRET_KEY must be at least 32 bytes in production.")
+
+    # 4. Issuer and Audience set
     if not SAGE_AUTH_ISSUER or not SAGE_AUTH_ISSUER.strip():
         raise RuntimeError("Production boot guard failed: SAGE_AUTH_ISSUER must be configured non-empty in production.")
     if not SAGE_AUTH_AUDIENCE or not SAGE_AUTH_AUDIENCE.strip():
         raise RuntimeError("Production boot guard failed: SAGE_AUTH_AUDIENCE must be configured non-empty in production.")
-
-    # 4. Effective signing key is not the default literal and is >= 32 bytes
-    default_dev_key = "sagecommand_default_dev_secret_key_change_in_production"
-    if not SAGE_SECRET_KEY or SAGE_SECRET_KEY == default_dev_key:
-        raise RuntimeError("Production boot guard failed: SAGE_SECRET_KEY cannot use the default dev literal in production.")
-    if len(SAGE_SECRET_KEY.encode("utf-8")) < 32:
-        raise RuntimeError("Production boot guard failed: SAGE_SECRET_KEY must be at least 32 bytes in production.")
 
     # 5. Production algorithms: HS256 only, "none" and RS256 rejected explicitly (never silently rewritten)
     if not SAGE_JWT_ALGORITHMS:

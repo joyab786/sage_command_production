@@ -818,6 +818,7 @@ class TestClosedLoopRestApi:
             roles=["ANALYST"],
             permissions=["mission.read", "mission.verification.read"],
             assigned_plants=["plant_01"],
+            status="ACTIVE",
         )
 
         try:
@@ -887,6 +888,7 @@ class TestAuthenticatedEventProducerSecurity:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -908,6 +910,7 @@ class TestAuthenticatedEventProducerSecurity:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -927,6 +930,7 @@ class TestAuthenticatedEventProducerSecurity:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -946,6 +950,7 @@ class TestAuthenticatedEventProducerSecurity:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -982,6 +987,7 @@ class TestAuthenticatedEventProducerSecurity:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -1002,6 +1008,7 @@ class TestAuthenticatedEventProducerSecurity:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -1022,6 +1029,7 @@ class TestAuthenticatedEventProducerSecurity:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -1042,6 +1050,7 @@ class TestAuthenticatedEventProducerSecurity:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -1380,6 +1389,7 @@ class TestEventFingerprintIsolationAndDeduplication:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record", "events.read"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer_a
 
@@ -1403,6 +1413,7 @@ class TestEventFingerprintIsolationAndDeduplication:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record", "events.read"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer_b
 
@@ -1436,6 +1447,7 @@ class TestEventFingerprintIsolationAndDeduplication:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record", "events.read"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer_1
 
@@ -1458,6 +1470,7 @@ class TestEventFingerprintIsolationAndDeduplication:
             assigned_plants=["plant_02"],
             roles=["OPERATOR"],
             permissions=["events.record", "events.read"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer_2
 
@@ -1487,6 +1500,7 @@ class TestEventFingerprintIsolationAndDeduplication:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record", "events.read"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -1528,6 +1542,7 @@ class TestEventFingerprintIsolationAndDeduplication:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -1554,6 +1569,7 @@ class TestEventFingerprintIsolationAndDeduplication:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer_dev
 
@@ -1580,6 +1596,7 @@ class TestEventFingerprintIsolationAndDeduplication:
             assigned_plants=["plant_02"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer_p2
 
@@ -1626,6 +1643,7 @@ class TestEventFingerprintIsolationAndDeduplication:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -1702,6 +1720,7 @@ class TestEventFingerprintIsolationAndDeduplication:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record", "events.read"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer_a
 
@@ -1724,6 +1743,7 @@ class TestEventFingerprintIsolationAndDeduplication:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record", "events.read"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer_b
 
@@ -1793,6 +1813,7 @@ class TestEventReturnIntegrityAndPublicationRecovery:
             assigned_plants=["*"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -1834,6 +1855,7 @@ class TestEventReturnIntegrityAndPublicationRecovery:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -1874,6 +1896,7 @@ class TestEventReturnIntegrityAndPublicationRecovery:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -1914,6 +1937,7 @@ class TestEventReturnIntegrityAndPublicationRecovery:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -1956,6 +1980,7 @@ class TestEventReturnIntegrityAndPublicationRecovery:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -1997,6 +2022,7 @@ class TestEventReturnIntegrityAndPublicationRecovery:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -2038,6 +2064,7 @@ class TestEventReturnIntegrityAndPublicationRecovery:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -2127,6 +2154,7 @@ class TestEventReturnIntegrityAndPublicationRecovery:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -2637,6 +2665,7 @@ class TestPrompt37DRecoveryStateAndSafePublicationErrors:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 
@@ -2709,6 +2738,7 @@ class TestPrompt37DRecoveryStateAndSafePublicationErrors:
             assigned_plants=["plant_01"],
             roles=["OPERATOR"],
             permissions=["events.record"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: producer
 

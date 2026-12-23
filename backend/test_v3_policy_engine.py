@@ -82,11 +82,13 @@ class TestV3PolicyEnforcementEngine(unittest.TestCase):
         cls.auth_headers_mgr = {
             "Authorization": "Bearer manager_token",
             "X-Tenant-ID": cls.tenant_id,
+            "X-Workspace-ID": cls.workspace_id,
             "X-Session-ID": cls.session_id
         }
         cls.auth_headers_op = {
             "Authorization": "Bearer operator_token",
             "X-Tenant-ID": cls.tenant_id,
+            "X-Workspace-ID": cls.workspace_id,
             "X-Session-ID": cls.session_id
         }
 

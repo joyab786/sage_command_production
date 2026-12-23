@@ -739,7 +739,7 @@ class TestBatch1FinalVerificationRegressions(unittest.TestCase):
                 version="1.0",
                 target=ActionTarget(resource_type=ResourceType.SKU, resource_id="SKU-1", plant_id="plant_A"),
                 parameters={"new_reorder_point": 100},
-                reason=ActionReason(summary="Test", justification="Test", reason_code="TEST"),
+                reason=ActionReason(summary="Test action summary", justification="Test isolation verification", reason_code="TEST"),
                 system_risk_level=RiskLevel.LOW,
                 estimated_cost=CostEstimate(value=10.0, currency="USD"),
                 data_mode="REAL",
@@ -826,6 +826,196 @@ class TestBatch1FinalVerificationRegressions(unittest.TestCase):
                 headers={"Authorization": f"Bearer {empty_plant_tok}"},
             )
             self.assertEqual(resp.status_code, 403)
+
+    def test_jwt_provider_resolves_runtime_config_and_rejects_empty_override(self):
+        with patch.multiple(
+            auth_mod,
+            IS_PRODUCTION=True,
+            SAGE_AUTH_ENABLED=True,
+            SAGE_AUTH_PROVIDER="jwt",
+            SAGE_SECRET_KEY=TEST_SECRET,
+            SAGE_AUTH_ISSUER=TEST_ISSUER,
+            SAGE_AUTH_AUDIENCE=TEST_AUDIENCE,
+            SAGE_JWT_ALGORITHMS=["HS256"],
+        ):
+            provider = JWTAuthenticationProvider()
+            valid_tok = _make_jwt({"tenant_id": "tenant_A", "workspace_id": "workspace_A", "roles": ["VIEWER"], "assigned_plants": ["plant_A"]})
+            ident = provider.authenticate_token(valid_tok)
+            self.assertEqual(ident.tenant_id, "tenant_A")
+            self.assertEqual(ident.workspace_id, "workspace_A")
+
+            wrong_iss_tok = _make_jwt({"iss": "https://wrong.issuer.test"})
+            with self.assertRaises(HTTPException) as iss_ctx:
+                provider.authenticate_token(wrong_iss_tok)
+            self.assertEqual(iss_ctx.exception.status_code, 401)
+
+            wrong_aud_tok = _make_jwt({"aud": "wrong_audience"})
+            with self.assertRaises(HTTPException) as aud_ctx:
+                provider.authenticate_token(wrong_aud_tok)
+            self.assertEqual(aud_ctx.exception.status_code, 401)
+
+            # Explicit empty secret_key override MUST still fail closed (never fall back to module secret)
+            empty_provider = JWTAuthenticationProvider(secret_key="")
+            with self.assertRaises(HTTPException) as empty_ctx:
+                empty_provider.authenticate_token(valid_tok)
+            self.assertEqual(empty_ctx.exception.status_code, 401)
+
+    def test_production_boot_guard_ordering_checks_secret_before_issuer(self):
+        with patch.multiple(
+            auth_mod,
+            IS_PRODUCTION=True,
+            SAGE_AUTH_ENABLED=True,
+            SAGE_AUTH_PROVIDER="jwt",
+            SAGE_SECRET_KEY="",
+            SAGE_AUTH_ISSUER="",
+            SAGE_AUTH_AUDIENCE="",
+            SAGE_JWT_ALGORITHMS=["HS256"],
+            SAGE_DEBUG=False,
+            SAGE_ALLOWED_ORIGINS=["https://app.sagecommand.io"],
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                verify_production_boot_guards()
+            self.assertIn("SAGE_SECRET_KEY", str(ctx.exception))
+
+        # Once secret is valid, missing issuer fails before audience
+        with patch.multiple(
+            auth_mod,
+            IS_PRODUCTION=True,
+            SAGE_AUTH_ENABLED=True,
+            SAGE_AUTH_PROVIDER="jwt",
+            SAGE_SECRET_KEY=TEST_SECRET,
+            SAGE_AUTH_ISSUER="",
+            SAGE_AUTH_AUDIENCE="",
+            SAGE_JWT_ALGORITHMS=["HS256"],
+            SAGE_DEBUG=False,
+            SAGE_ALLOWED_ORIGINS=["https://app.sagecommand.io"],
+        ):
+            with self.assertRaises(RuntimeError) as ctx_iss:
+                verify_production_boot_guards()
+            self.assertIn("SAGE_AUTH_ISSUER", str(ctx_iss.exception))
+
+    def test_pm_and_blast_radius_routes_serialize_non_string_authz_reason_safely(self):
+        from unittest.mock import MagicMock
+        try:
+            from api import predictive_maintenance_routes as pm_routes
+            from api import blast_radius_routes as br_routes
+        except ModuleNotFoundError:
+            from backend.api import predictive_maintenance_routes as pm_routes
+            from backend.api import blast_radius_routes as br_routes
+
+        client = TestClient(app)
+        deny_mock = MagicMock()
+        deny_mock.effect = AuthzDecisionEffect.DENY
+        deny_mock.reason = MagicMock()  # Non-JSON-serializable object
+
+        with patch.multiple(
+            auth_mod,
+            IS_PRODUCTION=True,
+            SAGE_AUTH_ENABLED=True,
+            SAGE_AUTH_PROVIDER="jwt",
+            SAGE_SECRET_KEY=TEST_SECRET,
+            SAGE_AUTH_ISSUER=TEST_ISSUER,
+            SAGE_AUTH_AUDIENCE=TEST_AUDIENCE,
+            SAGE_JWT_ALGORITHMS=["HS256"],
+        ), patch.object(pm_routes.authorization_service, "evaluate", return_value=deny_mock), \
+             patch.object(br_routes.authorization_service, "evaluate", return_value=deny_mock):
+            tok = _make_jwt({"tenant_id": "tenant_A", "workspace_id": "workspace_A", "roles": ["VIEWER"], "assigned_plants": ["plant_A"]})
+            headers = {"Authorization": f"Bearer {tok}"}
+
+            r_pm_post = client.post("/v3/predictive-maintenance/analyze", headers=headers, json={"asset_id": "asset_1"})
+            self.assertEqual(r_pm_post.status_code, 403)
+            self.assertEqual(r_pm_post.json()["detail"], "Authorization denied.")
+
+            r_pm_get = client.get("/v3/predictive-maintenance/assessment/pm_1", headers=headers)
+            self.assertEqual(r_pm_get.status_code, 403)
+            self.assertEqual(r_pm_get.json()["detail"], "Authorization denied.")
+
+            r_pm_list = client.get("/v3/predictive-maintenance/assessments", headers=headers)
+            self.assertEqual(r_pm_list.status_code, 403)
+            self.assertEqual(r_pm_list.json()["detail"], "Authorization denied.")
+
+            r_br_post = client.post("/v3/blast-radius/analyze", headers=headers, json={"source_entity_id": "ent_1"})
+            self.assertEqual(r_br_post.status_code, 403)
+            self.assertEqual(r_br_post.json()["detail"], "Authorization denied.")
+
+            r_br_get = client.get("/v3/blast-radius/bra_1", headers=headers)
+            self.assertEqual(r_br_get.status_code, 403)
+            self.assertEqual(r_br_get.json()["detail"], "Authorization denied.")
+
+    def test_database_routes_deny_manager_and_high_clearance_without_admin_permission(self):
+        client = TestClient(app)
+        with patch.multiple(
+            auth_mod,
+            IS_PRODUCTION=True,
+            SAGE_AUTH_ENABLED=True,
+            SAGE_AUTH_PROVIDER="jwt",
+            SAGE_SECRET_KEY=TEST_SECRET,
+            SAGE_AUTH_ISSUER=TEST_ISSUER,
+            SAGE_AUTH_AUDIENCE=TEST_AUDIENCE,
+            SAGE_JWT_ALGORITHMS=["HS256"],
+        ):
+            mgr_high_clearance = _make_jwt({
+                "tenant_id": "tenant_A",
+                "workspace_id": "workspace_A",
+                "roles": ["PLANT_MANAGER", "MANAGER"],
+                "clearance_level": 5,
+                "assigned_plants": ["*"],
+            })
+            resp = client.post(
+                "/api/v3/database/connections/conn_target/revoke",
+                headers={"Authorization": f"Bearer {mgr_high_clearance}"},
+            )
+            self.assertEqual(resp.status_code, 403)
+            self.assertEqual(resp.json()["detail"]["reason_code"], "INSUFFICIENT_ROLE_PERMISSIONS")
+            self.assertEqual(resp.json()["detail"]["required_permission"], "database.connection.admin")
+
+    def test_cross_tenant_and_inactive_identity_remain_denied_on_batch1_routes(self):
+        client = TestClient(app)
+        with patch.multiple(
+            auth_mod,
+            IS_PRODUCTION=True,
+            SAGE_AUTH_ENABLED=True,
+            SAGE_AUTH_PROVIDER="jwt",
+            SAGE_SECRET_KEY=TEST_SECRET,
+            SAGE_AUTH_ISSUER=TEST_ISSUER,
+            SAGE_AUTH_AUDIENCE=TEST_AUDIENCE,
+            SAGE_JWT_ALGORITHMS=["HS256"],
+        ):
+            inactive_tok = _make_jwt({"status": "PENDING", "roles": ["ADMINISTRATOR"], "assigned_plants": ["*"]})
+            r_inactive = client.post(
+                "/api/v3/database/connections",
+                headers={"Authorization": f"Bearer {inactive_tok}"},
+                json={"database_type": "SQLITE", "database": ":memory:"},
+            )
+            self.assertEqual(r_inactive.status_code, 403)
+
+            tenant_a_tok = _make_jwt({"tenant_id": "tenant_A", "workspace_id": "workspace_A", "roles": ["ANALYST"], "assigned_plants": ["plant_A"]})
+            r_cross_sf = client.post(
+                "/api/v3/sensor-fusion/analyze",
+                headers={"Authorization": f"Bearer {tenant_a_tok}"},
+                json={
+                    "tenant_id": "tenant_B",
+                    "workspace_id": "workspace_A",
+                    "plant_id": "plant_A",
+                    "target_entity_id": "MCH-1",
+                    "assessment_timestamp": "2026-10-01T00:00:00Z",
+                    "observations": [],
+                },
+            )
+            self.assertEqual(r_cross_sf.status_code, 403)
+
+            r_cross_plant_sim = client.post(
+                "/api/v3/what-if-simulation/analyze",
+                headers={"Authorization": f"Bearer {tenant_a_tok}"},
+                json={
+                    "tenant_id": "tenant_A",
+                    "workspace_id": "workspace_A",
+                    "plant_id": "plant_B",
+                    "scenario_name": "Cross Plant Denied",
+                    "variables": [],
+                },
+            )
+            self.assertEqual(r_cross_plant_sim.status_code, 403)
 
 
 if __name__ == "__main__":

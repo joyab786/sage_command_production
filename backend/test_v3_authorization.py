@@ -138,7 +138,8 @@ class TestV3AuthorizationArchitecture(unittest.TestCase):
         user = UserIdentity(
             user_id="user_tenant_1",
             tenant_id="tenant_alpha",
-            roles=["OPERATOR"]
+            roles=["OPERATOR"],
+            status=UserStatus.ACTIVE
         )
         scope = AuthorizationScope(
             tenant_id="tenant_beta",
@@ -159,7 +160,8 @@ class TestV3AuthorizationArchitecture(unittest.TestCase):
             user_id="user_ws_1",
             tenant_id="tenant_alpha",
             workspace_id="workspace_alpha",
-            roles=["OPERATOR"]
+            roles=["OPERATOR"],
+            status=UserStatus.ACTIVE
         )
         scope = AuthorizationScope(
             tenant_id="tenant_alpha",
@@ -181,7 +183,8 @@ class TestV3AuthorizationArchitecture(unittest.TestCase):
             user_id="op_p1",
             tenant_id="tenant_default",
             roles=["OPERATOR"],
-            assigned_plants=["plant_01"]
+            assigned_plants=["plant_01"],
+            status=UserStatus.ACTIVE
         )
         
         # Valid plant access
@@ -207,7 +210,8 @@ class TestV3AuthorizationArchitecture(unittest.TestCase):
             user_id="mgr_alice",
             tenant_id="tenant_default",
             roles=["PLANT_MANAGER"],
-            assigned_plants=["*"]
+            assigned_plants=["*"],
+            status=UserStatus.ACTIVE
         )
         scope = AuthorizationScope(tenant_id="tenant_default", plant_id="plant_01")
 
@@ -241,7 +245,8 @@ class TestV3AuthorizationArchitecture(unittest.TestCase):
             user_id="op_standard",
             tenant_id="tenant_default",
             roles=["OPERATOR"],
-            clearance_level=1
+            clearance_level=1,
+            status=UserStatus.ACTIVE
         )
         scope = AuthorizationScope(tenant_id="tenant_default")
         ctx = AuthorizationContext(
@@ -260,7 +265,8 @@ class TestV3AuthorizationArchitecture(unittest.TestCase):
             user_id="op_standard",
             tenant_id="tenant_default",
             roles=["OPERATOR"],
-            clearance_level=2
+            clearance_level=2,
+            status=UserStatus.ACTIVE
         )
         scope = AuthorizationScope(tenant_id="tenant_default")
         ctx = AuthorizationContext(
@@ -300,7 +306,8 @@ class TestV3AuthorizationArchitecture(unittest.TestCase):
         admin_user = UserIdentity(
             user_id="admin_root",
             tenant_id="tenant_default",
-            roles=["ADMINISTRATOR"]
+            roles=["ADMINISTRATOR"],
+            status=UserStatus.ACTIVE
         )
         scope = AuthorizationScope(tenant_id="tenant_default", plant_id="plant_01")
         ctx = AuthorizationContext(
@@ -324,7 +331,8 @@ class TestV3AuthorizationArchitecture(unittest.TestCase):
         user = UserIdentity(
             user_id="op_hash",
             tenant_id="tenant_default",
-            roles=["OPERATOR"]
+            roles=["OPERATOR"],
+            status=UserStatus.ACTIVE
         )
         scope = AuthorizationScope(tenant_id="tenant_default", plant_id="plant_01")
         ctx = AuthorizationContext(

@@ -135,7 +135,7 @@ class TestV3Transactions(unittest.TestCase):
     def test_01_plan_transaction_success(self):
         """Verifies deterministic transaction plan creation with side_effects=False and valid hash."""
         action = self._create_test_action()
-        identity = Identity(user_id="op_01", tenant_id="tenant_default", roles=["operator", "manager"])
+        identity = Identity(user_id="op_01", tenant_id="tenant_default", workspace_id="workspace_default", roles=["operator", "manager"], assigned_plants=["plant_001"], status="ACTIVE")
 
         tx, val_res = self.service.plan_transaction(
             action_id=action.action_id,
@@ -161,7 +161,7 @@ class TestV3Transactions(unittest.TestCase):
         """Verifies typed preconditions and business invariants are deterministically derived."""
         # 1. Inventory Action
         inv_act = self._create_test_action(action_id="act_inv", action_type=ActionType.MOVE_INVENTORY, quantity=25)
-        identity = Identity(user_id="op_01", tenant_id="tenant_default", roles=["operator"])
+        identity = Identity(user_id="op_01", tenant_id="tenant_default", workspace_id="workspace_default", roles=["operator"], assigned_plants=["plant_001"], status="ACTIVE")
 
         tx, _ = self.service.plan_transaction(inv_act.action_id, identity)
         precond_types = [p.precondition_type for p in tx.plan.preconditions]
@@ -203,7 +203,7 @@ class TestV3Transactions(unittest.TestCase):
     def test_03_affected_resources_extraction(self):
         """Verifies all primary and secondary resources are explicitly mapped in affected_resources."""
         action = self._create_test_action()
-        identity = Identity(user_id="op_01", tenant_id="tenant_default", roles=["operator"])
+        identity = Identity(user_id="op_01", tenant_id="tenant_default", workspace_id="workspace_default", roles=["operator"], assigned_plants=["plant_001"], status="ACTIVE")
 
         tx, _ = self.service.plan_transaction(action.action_id, identity)
         res_ids = {r.resource_id for r in tx.plan.affected_resources}
@@ -213,7 +213,7 @@ class TestV3Transactions(unittest.TestCase):
 
     def test_04_rollback_capability_and_strategy(self):
         """Verifies deterministic rollback capability and compensation strategies."""
-        identity = Identity(user_id="op_01", tenant_id="tenant_default", roles=["operator"])
+        identity = Identity(user_id="op_01", tenant_id="tenant_default", workspace_id="workspace_default", roles=["operator"], assigned_plants=["plant_001"], status="ACTIVE")
 
         # 1. MOVE_INVENTORY -> COMPENSATING_ACTION (SUPPORTED)
         act_move = self._create_test_action("act_rb_move", ActionType.MOVE_INVENTORY)
@@ -277,7 +277,7 @@ class TestV3Transactions(unittest.TestCase):
     def test_06_idempotency_exact_match(self):
         """Submitting the same idempotency key with identical action returns existing transaction."""
         action = self._create_test_action("act_idemp_01")
-        identity = Identity(user_id="op_01", tenant_id="tenant_default", roles=["operator"])
+        identity = Identity(user_id="op_01", tenant_id="tenant_default", workspace_id="workspace_default", roles=["operator"], assigned_plants=["plant_001"], status="ACTIVE")
 
         tx1, _ = self.service.plan_transaction(action.action_id, identity, idempotency_key="IDEMP_KEY_001")
         tx2, _ = self.service.plan_transaction(action.action_id, identity, idempotency_key="IDEMP_KEY_001")
@@ -289,7 +289,7 @@ class TestV3Transactions(unittest.TestCase):
         """Reusing the same idempotency key for a different action raises IDEMPOTENCY_CONFLICT."""
         act1 = self._create_test_action("act_idemp_diff_1")
         act2 = self._create_test_action("act_idemp_diff_2", quantity=100)
-        identity = Identity(user_id="op_01", tenant_id="tenant_default", roles=["operator"])
+        identity = Identity(user_id="op_01", tenant_id="tenant_default", workspace_id="workspace_default", roles=["operator"], assigned_plants=["plant_001"], status="ACTIVE")
 
         self.service.plan_transaction(act1.action_id, identity, idempotency_key="IDEMP_KEY_CONFLICT")
 
@@ -300,7 +300,7 @@ class TestV3Transactions(unittest.TestCase):
     def test_08_expiration_detection(self):
         """Verifies that expired transaction plans are detected and transition to FAILED/EXPIRED."""
         action = self._create_test_action("act_exp_01")
-        identity = Identity(user_id="op_01", tenant_id="tenant_default", roles=["operator"])
+        identity = Identity(user_id="op_01", tenant_id="tenant_default", workspace_id="workspace_default", roles=["operator"], assigned_plants=["plant_001"], status="ACTIVE")
 
         # Plan with past expiration timestamp
         tx, _ = self.service.plan_transaction(action.action_id, identity)
@@ -316,7 +316,7 @@ class TestV3Transactions(unittest.TestCase):
     def test_09_revalidation_policy_changed(self):
         """Verifies that policy drift between planning and execution is flagged."""
         action = self._create_test_action("act_pol_drift")
-        identity = Identity(user_id="op_01", tenant_id="tenant_default", roles=["operator"])
+        identity = Identity(user_id="op_01", tenant_id="tenant_default", workspace_id="workspace_default", roles=["operator"], assigned_plants=["plant_001"], status="ACTIVE")
 
         tx, _ = self.service.plan_transaction(action.action_id, identity)
         # Simulate planned under policy version 99
@@ -338,8 +338,8 @@ class TestV3Transactions(unittest.TestCase):
     def test_10_tenant_and_workspace_isolation(self):
         """Verifies strict tenant isolation: cross-tenant retrieval and planning are blocked."""
         action_a = self._create_test_action("act_tenant_a", tenant_id="tenant_alpha")
-        id_a = Identity(user_id="user_a", tenant_id="tenant_alpha", roles=["operator"])
-        id_b = Identity(user_id="user_b", tenant_id="tenant_beta", roles=["operator"])
+        id_a = Identity(user_id="user_a", tenant_id="tenant_alpha", workspace_id="workspace_default", roles=["operator"], assigned_plants=["plant_001"], status="ACTIVE")
+        id_b = Identity(user_id="user_b", tenant_id="tenant_beta", workspace_id="workspace_default", roles=["operator"], assigned_plants=["plant_001"], status="ACTIVE")
 
         tx_a, _ = self.service.plan_transaction(action_a.action_id, id_a)
 
@@ -354,7 +354,7 @@ class TestV3Transactions(unittest.TestCase):
     def test_11_simulation_mode_isolation(self):
         """Verifies SIMULATION transactions cannot be promoted to REAL."""
         act_sim = self._create_test_action("act_sim_01", data_mode="SIMULATION")
-        identity = Identity(user_id="op_01", tenant_id="tenant_default", roles=["operator"])
+        identity = Identity(user_id="op_01", tenant_id="tenant_default", workspace_id="workspace_default", roles=["operator"], assigned_plants=["plant_001"], status="ACTIVE")
 
         tx_sim, _ = self.service.plan_transaction(act_sim.action_id, identity)
         self.assertEqual(tx_sim.data_mode, "SIMULATION")
