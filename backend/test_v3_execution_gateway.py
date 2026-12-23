@@ -170,6 +170,18 @@ class TestV3ExecutionGateway(unittest.TestCase):
         action_store.clear()
         execution_gateway.clear_cache()
 
+        # Register explicit READ_WRITE session DB (no silent :memory: fallback)
+        db_gateway.create_connection(
+            DBConnectionRequest(
+                database_type="SQLITE",
+                connection_string=f"sqlite:///{self.db_path}",
+                access_mode=AccessMode.READ_WRITE,
+                connection_id="conn_eg_rw",
+                plant_id="plant_mumbai",
+            ),
+            identity=self.identity_pm,
+        )
+
     def tearDown(self):
         db_manager.close_all()
         try:
@@ -340,24 +352,17 @@ class TestV3ExecutionGateway(unittest.TestCase):
         self.assertEqual(res.data_mode, "SIMULATION")
 
     def test_10_physical_db_write_parameterized_deterministic(self):
-        """Gate 10: Real mode execution updates database and returns affected rows."""
-        # Establish session connection to test DB
-        req = DBConnectionRequest(
-            database_type="SQLITE",
-            connection_string=f"sqlite:///{self.db_path}",
-            access_mode=AccessMode.READ_WRITE,
-            connection_id="conn_session_test",
-            plant_id="plant_mumbai"
-        )
-        db_gateway.create_connection(req, identity=self.identity_pm)
-
+        """Gate 10: Real mode execution updates database, verifies read-back, and returns exact row count."""
         act = self._create_test_action(
             status=ActionStatus.APPROVED,
             params={"sku": "SKU-100", "new_reorder_point": 99}
         )
         res = execution_gateway.execute_action(act.action_id, self.identity_pm)
         self.assertEqual(res.status, ExecutionStatus.SUCCEEDED)
-        self.assertGreaterEqual(res.affected_rows, 1)
+        self.assertEqual(res.affected_rows, 1)
+        self.assertEqual(res.verification_status, "POSTCONDITION_VERIFIED")
+        self.assertEqual(res.write_state, "POSTCONDITION_VERIFIED")
+        self.assertTrue(res.audit_persisted)
 
         # Verify physical DB value
         conn = sqlite3.connect(self.db_path)
@@ -391,17 +396,34 @@ class TestV3ExecutionGateway(unittest.TestCase):
     # -------------------------------------------------------------------------
 
     def test_12_transaction_rollback_succeeds(self):
-        """PLANT_MANAGER rolls back a COMMITTED transaction to ROLLED_BACK."""
-        act = self._create_test_action(status=ActionStatus.APPROVED)
+        """PLANT_MANAGER rolls back an executed transaction and restores exact DB before-image."""
+        act = self._create_test_action(
+            status=ActionStatus.APPROVED,
+            params={"sku": "SKU-100", "new_reorder_point": 77},
+        )
         tx, _ = transaction_service.plan_transaction(
             action_id=act.action_id,
             identity=self.identity_pm
         )
-        transaction_repository.update_status(tx.transaction_id, self.tenant_id, TransactionStatus.COMMITTED)
+        transaction_repository.update_status(tx.transaction_id, self.tenant_id, TransactionStatus.READY)
+
+        exec_res = execution_gateway.execute_transaction(tx.transaction_id, self.identity_pm)
+        self.assertEqual(exec_res.status, ExecutionStatus.SUCCEEDED)
+        self.assertEqual(exec_res.verification_status, "POSTCONDITION_VERIFIED")
+        conn = sqlite3.connect(self.db_path)
+        self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku = 'SKU-100'").fetchone()[0], 77)
+        conn.close()
 
         res = execution_gateway.rollback_transaction(tx.transaction_id, self.identity_pm)
         self.assertEqual(res.status, ExecutionStatus.ROLLED_BACK)
         self.assertEqual(res.rollback_status, "SUCCEEDED")
+        self.assertEqual(res.verification_status, "POSTCONDITION_VERIFIED")
+
+        # Verify physical SQLite row was ACTUALLY restored to 50
+        conn = sqlite3.connect(self.db_path)
+        restored_val = conn.execute("SELECT reorder_point FROM inventory WHERE sku = 'SKU-100'").fetchone()[0]
+        conn.close()
+        self.assertEqual(restored_val, 50)
 
         updated_tx = transaction_repository.get_by_id(tx.transaction_id, self.tenant_id)
         self.assertEqual(updated_tx.status, TransactionStatus.ROLLED_BACK)

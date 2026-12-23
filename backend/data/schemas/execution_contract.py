@@ -17,9 +17,11 @@ class ExecutionStatus(str, Enum):
     EXECUTING = "EXECUTING"
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
+    FAILED_OR_UNKNOWN = "FAILED_OR_UNKNOWN"
     ROLLBACK_PENDING = "ROLLBACK_PENDING"
     ROLLING_BACK = "ROLLING_BACK"
     ROLLED_BACK = "ROLLED_BACK"
+    PARTIALLY_RECOVERED = "PARTIALLY_RECOVERED"
     ROLLBACK_FAILED = "ROLLBACK_FAILED"
     REJECTED = "REJECTED"
     STALE = "STALE"
@@ -36,6 +38,7 @@ class ExecutionRequest(BaseModel):
     idempotency_key: Optional[str] = Field(default=None, description="Optional client idempotency key")
     approval_token: Optional[str] = Field(default=None, description="Optional cryptographic approval verification token")
     dry_run: bool = Field(default=False, description="Dry-run simulation mode flag (never mutates operational state)")
+    autonomous: bool = Field(default=False, description="True if invoked autonomously without direct human command")
 
 
 class ExecutionResult(BaseModel):
@@ -54,9 +57,12 @@ class ExecutionResult(BaseModel):
     session_id: str = Field(..., description="Scoped session identifier")
     target: Dict[str, Any] = Field(default_factory=dict, description="Target resource definition")
     affected_resources: List[Dict[str, Any]] = Field(default_factory=list, description="Resources modified or affected")
-    affected_rows: int = Field(default=0, description="Count of modified database rows")
-    verification_status: str = Field(default="VERIFIED", description="VERIFIED | UNVERIFIED | FAILED | NOT_APPLICABLE")
-    rollback_status: Optional[str] = Field(default=None, description="NOT_REQUESTED | SUCCEEDED | FAILED | NOT_SUPPORTED")
+    affected_rows: int = Field(default=0, description="Exact count of modified database rows from driver rowcount")
+    write_state: str = Field(default="UNKNOWN", description="WRITE_ACCEPTED | POSTCONDITION_VERIFIED | FAILED_OR_UNKNOWN | SIMULATED")
+    verification_status: str = Field(default="UNVERIFIED", description="POSTCONDITION_VERIFIED | WRITE_ACCEPTED | UNVERIFIED | FAILED_OR_UNKNOWN | FAILED | NOT_APPLICABLE")
+    rollback_status: Optional[str] = Field(default=None, description="NOT_REQUESTED | SUCCEEDED | PARTIALLY_RECOVERED | FAILED | NOT_SUPPORTED")
+    audit_persisted: bool = Field(default=False, description="True only when audit ledger append succeeded durably")
+    before_images: Optional[List[Dict[str, Any]]] = Field(default=None, description="Captured row before-images used for verified recovery")
     error_code: Optional[str] = Field(default=None, description="Standardized error code if execution or verification failed")
     error_message: Optional[str] = Field(default=None, description="Safe human-readable error explanation")
     correlation_id: str = Field(..., description="Traceability correlation ID across Action, Transaction, and Audit")

@@ -28,6 +28,8 @@ python-multipart>=0.0.20
 # Optional: PostgreSQL/MySQL support for live DB tether
 psycopg2-binary>=2.9.0
 PyMySQL>=1.1.0
+# Optional (NOT installed by default; requires OS unixODBC / MS ODBC Driver 17):
+# pyodbc>=5.0.0  # Needed only for SQL Server (mssql+pyodbc://) connections
 
 # HTTP
 httpx>=0.28.0

@@ -264,6 +264,15 @@ class SQLServerAdapter(DatabaseAdapter):
         query_str = f"?{'&'.join(query_params)}"
         return f"mssql+pyodbc://{user_part}{host}:{target_port}/{database}{query_str}"
 
+    def check_driver_available(self) -> None:
+        """Raises RuntimeError with guidance if optional pyodbc driver is absent."""
+        import importlib.util
+        if importlib.util.find_spec("pyodbc") is None:
+            raise RuntimeError(
+                "SQL Server driver 'pyodbc' is not installed in this environment. "
+                "Install optional package 'pyodbc' and Microsoft ODBC Driver 17 for SQL Server."
+            )
+
     def get_capabilities(self, access_mode: str = "READ_ONLY") -> DatabaseCapabilities:
         is_rw = access_mode.upper() in ("READ_WRITE", "ADMIN")
         return DatabaseCapabilities(

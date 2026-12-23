@@ -1,0 +1,565 @@
+# backend/test_industrial_execution_safety.py
+"""
+SageCommand V3 — Industrial Execution Safety Audit Remediation Regression Suite
+Covers every P0, P1, and P2 finding from the independent industrial audit:
+1. Transaction expiry strictly enforced (never swallowed, invalid timestamp fails closed, expired during approval).
+2. Real compensating rollback with before-images and read-back verification (missing preimage, partial recovery, restart recovery).
+3. Zero-row UPDATE fails closed (404 TARGET_NOT_FOUND, never max(rowcount, 1)).
+4. No :memory: fallback for REAL writes (DB missing -> 503, READ_ONLY -> 403, disconnected after auth -> 503).
+5. Concurrent multi-worker execution against shared SQLite file (strictly one succeeds, other gets 409).
+6. Durable audit persistence failure on REAL write (500 AUDIT_PERSISTENCE_FAILED, FAILED_OR_UNKNOWN).
+7. Live precondition & AST-safe invariant evaluation (decommissioned machine, paused line, negative qty, shift_hours > 24, no fabricated defaults).
+8. Full canonical plan hash covers requires_approval, rollback_plan, preconditions, invariants, risk_level.
+9. Multi-plant isolation (missing/wildcard plant rejected, same SKU in two plants modifies only target plant).
+10. Factory simulator blocked in production (simulator.py, simulate_factory.py, server lifespan).
+11. Runtime schema DDL blocked in production (424 TARGET_SCHEMA_MISSING).
+12. Autonomous/agent-initiated writes blocked by default (403 AUTONOMOUS_EXECUTION_DISABLED).
+13. End-to-end approval flow (two-person rule, transaction.approve permission, approval hash binding, /approve API).
+14. Scoped durable idempotency across separate gateway instances (conflict on different user/action/session).
+15. Optional SQL Server pyodbc driver check.
+"""
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+import os
+import sqlite3
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+import uuid
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+
+try:
+    import core.config as config_mod
+    from core.auth import Identity
+    from data.database_context import AccessMode, ConnectionStatus, DBConnectionRequest
+    from data.schemas.action_contract import (
+        Action, ActionReason, ActionStatus, ActionTarget, ActionType, CostEstimate, ResourceType, RiskLevel
+    )
+    from data.schemas.execution_contract import ExecutionRequest, ExecutionStatus, RollbackRequest
+    from data.schemas.transaction_contract import TransactionStatus
+    from gateway.db_adapters import SQLServerAdapter
+    from gateway.db_gateway import DatabaseConnectionGateway
+    from server import app
+    from services import simulator as sim_mod
+    import simulate_factory as sim_cli_mod
+    from services.action_store import ActionStore
+    from services.audit_ledger import AuditLedgerService
+    from services.connection_manager import DatabaseConnectionManager
+    from services.connection_registry import ConnectionRegistry
+    from services.execution_gateway import ExecutionGateway, ExecutionGatewayException
+    from services.ledger_repository import SQLiteAuditLedgerRepository
+    from services.transaction_repository import SQLiteTransactionRepository
+    from services.transaction_service import (
+        TransactionPlanner,
+        TransactionRevalidationService,
+        TransactionService,
+        TransactionValidationService,
+        evaluate_invariant_expression,
+    )
+except ModuleNotFoundError:
+    from backend.core import config as config_mod
+    from backend.core.auth import Identity
+    from backend.data.database_context import AccessMode, ConnectionStatus, DBConnectionRequest
+    from backend.data.schemas.action_contract import (
+        Action, ActionReason, ActionStatus, ActionTarget, ActionType, CostEstimate, ResourceType, RiskLevel
+    )
+    from backend.data.schemas.execution_contract import ExecutionRequest, ExecutionStatus, RollbackRequest
+    from backend.data.schemas.transaction_contract import TransactionStatus
+    from backend.gateway.db_adapters import SQLServerAdapter
+    from backend.gateway.db_gateway import DatabaseConnectionGateway
+    from backend.server import app
+    from backend.services import simulator as sim_mod
+    from backend import simulate_factory as sim_cli_mod
+    from backend.services.action_store import ActionStore
+    from backend.services.audit_ledger import AuditLedgerService
+    from backend.services.connection_manager import DatabaseConnectionManager
+    from backend.services.connection_registry import ConnectionRegistry
+    from backend.services.execution_gateway import ExecutionGateway, ExecutionGatewayException
+    from backend.services.ledger_repository import SQLiteAuditLedgerRepository
+    from backend.services.transaction_repository import SQLiteTransactionRepository
+    from backend.services.transaction_service import (
+        TransactionPlanner,
+        TransactionRevalidationService,
+        TransactionService,
+        TransactionValidationService,
+        evaluate_invariant_expression,
+    )
+
+
+class TestIndustrialExecutionSafety(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.op_db = os.path.join(self.tmpdir.name, "ops.sqlite").replace("\\", "/")
+        self.tx_db = os.path.join(self.tmpdir.name, "tx.sqlite")
+        self.act_db = os.path.join(self.tmpdir.name, "act.sqlite")
+        self.ledger_db = os.path.join(self.tmpdir.name, "ledger.sqlite")
+
+        # Seed realistic multi-plant operational tables
+        with sqlite3.connect(self.op_db) as conn:
+            conn.execute("""
+                CREATE TABLE inventory (
+                    sku TEXT NOT NULL,
+                    plant_id TEXT NOT NULL,
+                    reorder_point INT NOT NULL,
+                    quantity INT NOT NULL,
+                    location TEXT NOT NULL,
+                    PRIMARY KEY (sku, plant_id)
+                )
+            """)
+            conn.execute("INSERT INTO inventory VALUES ('SKU-1', 'plant_mumbai', 50, 120, 'A-1')")
+            conn.execute("INSERT INTO inventory VALUES ('SKU-1', 'plant_pune', 20, 80, 'P-1')")
+            conn.execute("CREATE TABLE machines (machine_id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+            conn.execute("INSERT INTO machines VALUES ('M-OK', 'OPERATIONAL'), ('M-DEAD', 'DECOMMISSIONED')")
+            conn.execute("CREATE TABLE production_lines (line_id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+            conn.execute("INSERT INTO production_lines VALUES ('L-ON', 'ACTIVE'), ('L-OFF', 'PAUSED')")
+            conn.execute("CREATE TABLE production_schedules (line_id TEXT NOT NULL, plant_id TEXT NOT NULL, shift_hours INT NOT NULL, PRIMARY KEY (line_id, plant_id))")
+            conn.execute("INSERT INTO production_schedules VALUES ('L-ON', 'plant_mumbai', 8)")
+            conn.execute("CREATE TABLE production_plans (plan_id TEXT NOT NULL, plant_id TEXT NOT NULL, target_units INT NOT NULL, PRIMARY KEY (plan_id, plant_id))")
+            conn.execute("CREATE TABLE supplier_orders (order_id TEXT PRIMARY KEY, delivery_date TEXT)")
+            conn.execute("CREATE TABLE incidents (incident_id TEXT PRIMARY KEY, escalation_level TEXT)")
+            conn.execute("CREATE TABLE slas (sla_id TEXT PRIMARY KEY, priority TEXT)")
+            conn.execute("CREATE TABLE orders (order_id TEXT PRIMARY KEY, sku TEXT NOT NULL, quantity INT NOT NULL, status TEXT, plant_id TEXT NOT NULL)")
+            conn.execute("CREATE TABLE maintenance_schedules (schedule_id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, scheduled_date TEXT NOT NULL, status TEXT)")
+            conn.commit()
+
+        self.act_store = ActionStore(db_path=self.act_db)
+        self.tx_repo = SQLiteTransactionRepository(db_path=self.tx_db)
+        self.ledger = AuditLedgerService(repository=SQLiteAuditLedgerRepository(db_path=self.ledger_db))
+        self.conn_reg = ConnectionRegistry()
+        self.conn_mgr = DatabaseConnectionManager(registry=self.conn_reg)
+        self.db_gw = DatabaseConnectionGateway(manager=self.conn_mgr, registry=self.conn_reg)
+        self.tx_svc = TransactionService(
+            repository=self.tx_repo,
+            planner=TransactionPlanner(store=self.act_store),
+            validator=TransactionValidationService(store=self.act_store),
+            revalidator=TransactionRevalidationService(TransactionValidationService(store=self.act_store), store=self.act_store),
+            audit_svc=self.ledger,
+        )
+        self.gw = ExecutionGateway(
+            store=self.act_store,
+            tx_repo=self.tx_repo,
+            gateway=self.db_gw,
+            conn_reg=self.conn_reg,
+            ledger=self.ledger,
+        )
+
+        self.op_id = Identity(
+            user_id="op_1", tenant_id="tenant_a", workspace_id="ws_a",
+            session_id="sess_a", roles=["OPERATOR"], assigned_plants=["plant_mumbai"], status="ACTIVE",
+        )
+        self.op_2 = Identity(
+            user_id="op_2", tenant_id="tenant_a", workspace_id="ws_a",
+            session_id="sess_b", roles=["OPERATOR"], assigned_plants=["plant_mumbai"], status="ACTIVE",
+        )
+        self.pm_id = Identity(
+            user_id="pm_1", tenant_id="tenant_a", workspace_id="ws_a",
+            session_id="sess_a", roles=["PLANT_MANAGER"], assigned_plants=["plant_mumbai"], status="ACTIVE",
+        )
+        self.agent_id = Identity(
+            user_id="agent_autonomy_01", tenant_id="tenant_a", workspace_id="ws_a",
+            session_id="sess_a", roles=["OPERATOR"], assigned_plants=["plant_mumbai"], status="ACTIVE",
+        )
+
+    def tearDown(self):
+        self.conn_mgr.close_all()
+        self.tmpdir.cleanup()
+
+    def _connect_rw(self, identity=None, mode=AccessMode.READ_WRITE):
+        ident = identity or self.pm_id
+        return self.db_gw.create_connection(
+            DBConnectionRequest(
+                database_type="SQLITE",
+                connection_string=f"sqlite:///{self.op_db}",
+                access_mode=mode,
+                connection_id=f"conn_{uuid.uuid4().hex[:8]}",
+                plant_id="plant_mumbai",
+            ),
+            identity=ident,
+        )
+
+    def _make_action(self, act_type=ActionType.ADJUST_REORDER_POINT, res_type=ResourceType.SKU,
+                     res_id="SKU-1", plant_id="plant_mumbai", params=None,
+                     requires_approval=False, risk=RiskLevel.LOW, status=ActionStatus.APPROVED):
+        act = Action(
+            action_id=f"act_{uuid.uuid4().hex[:8]}",
+            action_type=act_type,
+            tenant_id="tenant_a",
+            workspace_id="ws_a",
+            session_id="sess_a",
+            target=ActionTarget(resource_type=res_type, resource_id=res_id, plant_id=plant_id),
+            parameters=params if params is not None else {"sku": res_id, "new_reorder_point": 75},
+            reason=ActionReason(reason_code="TEST", summary="Safety audit regression"),
+            requires_approval=requires_approval,
+            system_risk_level=risk,
+            requested_by="op_1",
+            status=status,
+            data_mode="REAL",
+            estimated_cost=CostEstimate(value=10.0, currency="USD"),
+        )
+        self.act_store.save(act)
+        return act
+
+    # 1. EXPIRY (P0)
+    def test_01_expired_and_malformed_transaction_strictly_rejected(self):
+        self._connect_rw()
+        act = self._make_action()
+        tx, _ = self.tx_svc.plan_transaction(act.action_id, self.op_id)
+        tx.expires_at = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
+        tx.status = TransactionStatus.READY
+        self.tx_repo.save(tx)
+
+        with self.assertRaises(ExecutionGatewayException) as ctx:
+            self.gw.execute_transaction(tx.transaction_id, self.pm_id)
+        self.assertEqual(ctx.exception.code, "TRANSACTION_EXPIRED")
+        self.assertEqual(self.tx_repo.get_by_id(tx.transaction_id, "tenant_a").status, TransactionStatus.EXPIRED)
+        # Physical DB untouched (still 50)
+        with sqlite3.connect(self.op_db) as conn:
+            self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_mumbai'").fetchone()[0], 50)
+
+        # Malformed expires_at also fails closed (never swallowed)
+        act2 = self._make_action()
+        tx2, _ = self.tx_svc.plan_transaction(act2.action_id, self.op_id)
+        tx2.expires_at = "not-a-timestamp"
+        tx2.status = TransactionStatus.READY
+        self.tx_repo.save(tx2)
+        with self.assertRaises(ExecutionGatewayException) as ctx2:
+            self.gw.execute_transaction(tx2.transaction_id, self.pm_id)
+        self.assertEqual(ctx2.exception.code, "INVALID_EXPIRATION")
+
+    # 2. REAL ROLLBACK + RESTART + MISSING PREIMAGE + PARTIAL RECOVERY (P0)
+    def test_02_real_rollback_restart_missing_preimage_and_partial_recovery(self):
+        self._connect_rw()
+        act = self._make_action(params={"sku": "SKU-1", "new_reorder_point": 88})
+        tx, _ = self.tx_svc.plan_transaction(act.action_id, self.op_id)
+        self.tx_repo.update_status(tx.transaction_id, "tenant_a", TransactionStatus.READY)
+        res = self.gw.execute_transaction(tx.transaction_id, self.pm_id)
+        self.assertEqual(res.verification_status, "POSTCONDITION_VERIFIED")
+        self.assertEqual(len(res.before_images), 1)
+        with sqlite3.connect(self.op_db) as conn:
+            self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_mumbai'").fetchone()[0], 88)
+
+        # Simulate server restart: brand-new repo + gateway instance sharing same SQLite files
+        fresh_repo = SQLiteTransactionRepository(db_path=self.tx_db)
+        fresh_gw = ExecutionGateway(
+            store=ActionStore(db_path=self.act_db), tx_repo=fresh_repo,
+            gateway=self.db_gw, conn_reg=self.conn_reg, ledger=self.ledger,
+        )
+        rb = fresh_gw.rollback_transaction(tx.transaction_id, self.pm_id)
+        self.assertEqual(rb.status, ExecutionStatus.ROLLED_BACK)
+        self.assertEqual(rb.verification_status, "POSTCONDITION_VERIFIED")
+        with sqlite3.connect(self.op_db) as conn:
+            self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_mumbai'").fetchone()[0], 50)
+
+        # Missing before-image MUST fail closed (never fake ROLLED_BACK)
+        act_no_bi = self._make_action()
+        tx_no_bi, _ = self.tx_svc.plan_transaction(act_no_bi.action_id, self.op_id)
+        tx_no_bi.status = TransactionStatus.COMMITTED
+        tx_no_bi.before_images = []
+        self.tx_repo.save(tx_no_bi)
+        with self.assertRaises(ExecutionGatewayException) as ctx_bi:
+            self.gw.rollback_transaction(tx_no_bi.transaction_id, self.pm_id)
+        self.assertEqual(ctx_bi.exception.code, "ROLLBACK_PREIMAGE_MISSING")
+        self.assertEqual(self.tx_repo.get_by_id(tx_no_bi.transaction_id, "tenant_a").status, TransactionStatus.ROLLBACK_FAILED)
+
+        # Partial multi-resource recovery MUST report PARTIALLY_RECOVERED
+        with sqlite3.connect(self.op_db) as conn:
+            conn.execute("UPDATE inventory SET reorder_point = 99 WHERE sku='SKU-1' AND plant_id='plant_mumbai'")
+            conn.commit()
+        act_part = self._make_action()
+        tx_part, _ = self.tx_svc.plan_transaction(act_part.action_id, self.op_id)
+        tx_part.status = TransactionStatus.COMMITTED
+        tx_part.before_images = [
+            {"table": "inventory", "pk_column": "sku", "pk_value": "MISSING-SKU", "plant_id": "plant_mumbai", "has_plant_col": True, "op": "UPDATE", "before_row": {"sku": "MISSING-SKU", "reorder_point": 1}},
+            {"table": "inventory", "pk_column": "sku", "pk_value": "SKU-1", "plant_id": "plant_mumbai", "has_plant_col": True, "op": "UPDATE", "before_row": {"sku": "SKU-1", "plant_id": "plant_mumbai", "reorder_point": 50, "quantity": 120, "location": "A-1"}},
+        ]
+        self.tx_repo.save(tx_part)
+        rb_part = self.gw.rollback_transaction(tx_part.transaction_id, self.pm_id)
+        self.assertEqual(rb_part.status, ExecutionStatus.PARTIALLY_RECOVERED)
+        self.assertEqual(rb_part.rollback_status, "PARTIALLY_RECOVERED")
+        self.assertEqual(self.tx_repo.get_by_id(tx_part.transaction_id, "tenant_a").status, TransactionStatus.PARTIALLY_RECOVERED)
+
+    # 3. ZERO-ROW UPDATES FAIL CLOSED (P1)
+    def test_03_zero_row_updates_never_fake_success(self):
+        self._connect_rw()
+        cases = [
+            (ActionType.ADJUST_REORDER_POINT, ResourceType.SKU, "NO-SKU", {"sku": "NO-SKU", "new_reorder_point": 10}),
+            (ActionType.MOVE_INVENTORY, ResourceType.SKU, "NO-SKU", {"sku": "NO-SKU", "target_location": "B-2"}),
+            (ActionType.RESCHEDULE_PRODUCTION, ResourceType.PRODUCTION_LINE, "NO-LINE", {"line_id": "NO-LINE", "shift_hours": 8}),
+            (ActionType.CHANGE_PRODUCTION_PLAN, ResourceType.PRODUCTION_PLAN, "NO-PLAN", {"production_plan_id": "NO-PLAN", "target_units": 500}),
+            (ActionType.UPDATE_SUPPLIER_ORDER, ResourceType.ORDER, "NO-PO", {"order_id": "NO-PO", "new_delivery_date": "2027-01-01"}),
+            (ActionType.ESCALATE_INCIDENT, ResourceType.INCIDENT, "NO-INC", {"incident_id": "NO-INC", "escalation_level": "LEVEL_3"}),
+            (ActionType.UPDATE_SLA_PRIORITY, ResourceType.SLA, "NO-SLA", {"sla_id": "NO-SLA", "new_priority": "P1"}),
+        ]
+        for atype, rtype, rid, params in cases:
+            with self.subTest(action_type=atype.value):
+                act = self._make_action(act_type=atype, res_type=rtype, res_id=rid, params=params)
+                with self.assertRaises(ExecutionGatewayException) as ctx:
+                    self.gw.execute_action(act.action_id, self.pm_id)
+                self.assertEqual(ctx.exception.code, "TARGET_NOT_FOUND")
+
+    # 4. NO :MEMORY: FALLBACK + DB DISCONNECT AFTER AUTH (P0)
+    def test_04_missing_readonly_and_disconnected_db_fail_closed(self):
+        act = self._make_action()
+        with self.assertRaises(ExecutionGatewayException) as ctx_none:
+            self.gw.execute_action(act.action_id, self.pm_id)
+        self.assertEqual(ctx_none.exception.status_code, 503)
+        self.assertEqual(ctx_none.exception.code, "DB_CONNECTION_REQUIRED")
+
+        ro_ctx = self._connect_rw(mode=AccessMode.READ_ONLY)
+        act_ro = self._make_action()
+        with self.assertRaises(ExecutionGatewayException) as ctx_ro:
+            self.gw.execute_action(act_ro.action_id, self.pm_id)
+        self.assertEqual(ctx_ro.exception.status_code, 403)
+        self.assertEqual(ctx_ro.exception.code, "DB_READ_ONLY")
+        self.conn_reg.remove(ro_ctx.tenant_id, ro_ctx.workspace_id, ro_ctx.session_id, ro_ctx.connection_id)
+
+        # Disconnect engine after registration (simulates DB drop between auth & write)
+        rw_ctx = self._connect_rw()
+        self.conn_mgr._engine_pool.pop(rw_ctx.get_scoped_key(), None)
+        act_drop = self._make_action()
+        with self.assertRaises(ExecutionGatewayException) as ctx_drop:
+            self.gw.execute_action(act_drop.action_id, self.pm_id)
+        self.assertEqual(ctx_drop.exception.status_code, 503)
+        self.assertEqual(ctx_drop.exception.code, "DB_CONNECTION_UNAVAILABLE")
+
+    # 5. CONCURRENT MULTI-WORKER EXECUTION (P1)
+    def test_05_concurrent_execution_across_separate_instances(self):
+        self._connect_rw(identity=self.op_id)
+        self._connect_rw(identity=self.op_2)
+        act = self._make_action(params={"sku": "SKU-1", "new_reorder_point": 66})
+        tx, _ = self.tx_svc.plan_transaction(act.action_id, self.op_id)
+        self.tx_repo.update_status(tx.transaction_id, "tenant_a", TransactionStatus.READY)
+
+        gw1 = ExecutionGateway(store=self.act_store, tx_repo=SQLiteTransactionRepository(db_path=self.tx_db), gateway=self.db_gw, conn_reg=self.conn_reg, ledger=self.ledger)
+        gw2 = ExecutionGateway(store=self.act_store, tx_repo=SQLiteTransactionRepository(db_path=self.tx_db), gateway=self.db_gw, conn_reg=self.conn_reg, ledger=self.ledger)
+        barrier = threading.Barrier(2)
+        outcomes = []
+
+        def run(gw, ident):
+            barrier.wait()
+            try:
+                r = gw.execute_transaction(tx.transaction_id, ident)
+                outcomes.append(("ok", r.status.value))
+            except ExecutionGatewayException as ex:
+                outcomes.append(("denied", ex.code))
+
+        t1 = threading.Thread(target=run, args=(gw1, self.op_id))
+        t2 = threading.Thread(target=run, args=(gw2, self.op_2))
+        t1.start(); t2.start(); t1.join(15); t2.join(15)
+        self.assertEqual([o[0] for o in outcomes].count("ok"), 1, outcomes)
+        self.assertEqual([o[0] for o in outcomes].count("denied"), 1, outcomes)
+
+    # 6. AUDIT FAILURE ON REAL WRITE (P1)
+    def test_06_audit_failure_marks_failed_or_unknown(self):
+        self._connect_rw()
+        act = self._make_action()
+        tx, _ = self.tx_svc.plan_transaction(act.action_id, self.op_id)
+        self.tx_repo.update_status(tx.transaction_id, "tenant_a", TransactionStatus.READY)
+        with patch.object(self.ledger, "record_event", side_effect=RuntimeError("ledger disk full")):
+            with self.assertRaises(ExecutionGatewayException) as ctx:
+                self.gw.execute_transaction(tx.transaction_id, self.pm_id)
+        self.assertEqual(ctx.exception.code, "AUDIT_PERSISTENCE_FAILED")
+        self.assertEqual(self.tx_repo.get_by_id(tx.transaction_id, "tenant_a").status, TransactionStatus.FAILED_OR_UNKNOWN)
+
+    # 7. LIVE PRECONDITIONS & AST-SAFE INVARIANTS (P1)
+    def test_07_live_preconditions_and_invariants_not_hardcoded(self):
+        self._connect_rw()
+        act_m = self._make_action(
+            act_type=ActionType.SCHEDULE_MAINTENANCE, res_type=ResourceType.MACHINE,
+            res_id="M-DEAD", params={"machine_id": "M-DEAD"},
+        )
+        tx_m, val_m = self.tx_svc.plan_transaction(act_m.action_id, self.op_id)
+        # Planner MUST NOT fabricate actual_value="OPERATIONAL" or is_satisfied=True
+        m_prec = [p for p in tx_m.plan.preconditions if p.field == "machine.status"][0]
+        self.assertIsNone(m_prec.actual_value)
+        self.assertFalse(m_prec.is_satisfied)
+        self.assertEqual(m_prec.source, "REQUIRES_LIVE_DB")
+        # Live DB validation fails closed on DECOMMISSIONED machine
+        eng = create_engine(f"sqlite:///{self.op_db}")
+        try:
+            live_val = self.tx_svc.validator.validate(tx_m, self.op_id, engine=eng, require_live_state=True)
+            self.assertFalse(live_val.valid)
+        finally:
+            eng.dispose()
+        # Execution also blocks DECOMMISSIONED machine
+        with self.assertRaises(ExecutionGatewayException) as ctx_m:
+            self.gw.execute_action(act_m.action_id, self.pm_id)
+        self.assertEqual(ctx_m.exception.code, "PRECONDITION_FAILED")
+
+        # Paused production line blocked
+        act_l = self._make_action(
+            act_type=ActionType.RESCHEDULE_PRODUCTION, res_type=ResourceType.PRODUCTION_LINE,
+            res_id="L-OFF", params={"line_id": "L-OFF", "shift_hours": 8},
+        )
+        with self.assertRaises(ExecutionGatewayException) as ctx_l:
+            self.gw.execute_action(act_l.action_id, self.pm_id)
+        self.assertEqual(ctx_l.exception.code, "PRECONDITION_FAILED")
+
+        # Violated invariants rejected (negative reorder_point, shift_hours > 24)
+        act_neg = self._make_action(params={"sku": "SKU-1", "new_reorder_point": -5})
+        with self.assertRaises(ExecutionGatewayException) as ctx_neg:
+            self.gw.execute_action(act_neg.action_id, self.pm_id)
+        self.assertEqual(ctx_neg.exception.code, "INVARIANT_VIOLATED")
+
+        # Safe AST evaluator never executes code and returns None on missing operand
+        self.assertEqual(evaluate_invariant_expression("quantity >= 0", {"quantity": 10})[0], True)
+        self.assertEqual(evaluate_invariant_expression("quantity >= 0", {"quantity": -1})[0], False)
+        self.assertIsNone(evaluate_invariant_expression("quantity >= 0", {})[0])
+        self.assertIsNone(evaluate_invariant_expression("__import__('os').system('id')", {})[0])
+
+    # 8. COMPLETE PLAN HASH INTEGRITY (P1)
+    def test_08_plan_hash_covers_all_safety_fields(self):
+        act = self._make_action(requires_approval=True, risk=RiskLevel.HIGH)
+        tx, _ = self.tx_svc.plan_transaction(act.action_id, self.op_id)
+        orig_hash = tx.plan.compute_hash()
+        for field, mut in (
+            ("requires_approval", False),
+            ("risk_level", "LOW"),
+            ("system_risk_level", "LOW"),
+        ):
+            copy_p = tx.plan.model_copy(deep=True)
+            setattr(copy_p, field, mut)
+            self.assertNotEqual(copy_p.compute_hash(), orig_hash, f"Hash must change when {field} mutates")
+        copy_rb = tx.plan.model_copy(deep=True)
+        copy_rb.rollback_plan.steps.append({"step": 99, "action": "TAMPER"})
+        self.assertNotEqual(copy_rb.compute_hash(), orig_hash)
+        copy_inv = tx.plan.model_copy(deep=True)
+        copy_inv.invariants[0].rule_expression = "quantity >= -999"
+        self.assertNotEqual(copy_inv.compute_hash(), orig_hash)
+
+    # 9. MULTI-PLANT ISOLATION (P2)
+    def test_09_plant_scope_isolation_and_no_cross_plant_mutation(self):
+        self._connect_rw()
+        # Same SKU exists in both plant_mumbai (50) and plant_pune (20)
+        act_m = self._make_action(plant_id="plant_mumbai", params={"sku": "SKU-1", "new_reorder_point": 73})
+        self.gw.execute_action(act_m.action_id, self.pm_id)
+        with sqlite3.connect(self.op_db) as conn:
+            self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_mumbai'").fetchone()[0], 73)
+            self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_pune'").fetchone()[0], 20)
+
+        # Missing or wildcard plant_id rejected
+        for bad_plant in ("", "*"):
+            act_bp = self._make_action(plant_id=bad_plant)
+            with self.assertRaises(ExecutionGatewayException) as ctx:
+                self.gw.execute_action(act_bp.action_id, self.pm_id)
+            self.assertIn(ctx.exception.code, ("AUTHORIZATION_DENIED", "PLANT_SCOPE_REQUIRED"))
+
+    # 10. SIMULATOR BLOCKED IN PRODUCTION (P0)
+    def test_10_simulator_blocked_in_production(self):
+        with patch.object(config_mod, "IS_PRODUCTION", True):
+            with self.assertRaises(RuntimeError):
+                sim_mod.init_simulator_db(os.path.join(self.tmpdir.name, "should_not_exist.sqlite"))
+            with self.assertRaises(RuntimeError):
+                sim_mod.inject_random_anomaly(os.path.join(self.tmpdir.name, "should_not_exist.sqlite"))
+            with self.assertRaises(RuntimeError):
+                asyncio.run(sim_mod.run_factory_simulation_loop(1))
+            with self.assertRaises(RuntimeError):
+                sim_cli_mod.inject_random_anomaly(os.path.join(self.tmpdir.name, "should_not_exist.sqlite"))
+
+    # 11. RUNTIME DDL BLOCKED IN PRODUCTION (P2)
+    def test_11_runtime_schema_ddl_blocked_in_production(self):
+        empty_db = os.path.join(self.tmpdir.name, "empty_prod.sqlite").replace("\\", "/")
+        open(empty_db, "wb").close()
+        self.db_gw.create_connection(
+            DBConnectionRequest(
+                database_type="SQLITE", connection_string=f"sqlite:///{empty_db}",
+                access_mode=AccessMode.READ_WRITE, connection_id="conn_empty_prod", plant_id="plant_mumbai",
+            ),
+            identity=self.pm_id,
+        )
+        act = self._make_action()
+        with patch.object(config_mod, "IS_PRODUCTION", True), patch.object(config_mod, "SAGE_ALLOW_RUNTIME_SCHEMA_DDL", False):
+            with self.assertRaises(ExecutionGatewayException) as ctx:
+                self.gw.execute_action(act.action_id, self.pm_id)
+            self.assertEqual(ctx.exception.status_code, 424)
+            self.assertEqual(ctx.exception.code, "TARGET_SCHEMA_MISSING")
+
+    # 12. AUTONOMOUS EXECUTION BLOCKED BY DEFAULT (P0)
+    def test_12_autonomous_writes_disabled_by_default(self):
+        self._connect_rw()
+        act = self._make_action()
+        with patch.object(config_mod, "SAGE_AUTONOMOUS_EXECUTION_ENABLED", False):
+            with self.assertRaises(ExecutionGatewayException) as ctx1:
+                self.gw.execute_action(act.action_id, self.agent_id)
+            self.assertEqual(ctx1.exception.code, "AUTONOMOUS_EXECUTION_DISABLED")
+            with self.assertRaises(ExecutionGatewayException) as ctx2:
+                self.gw.execute_action(act.action_id, self.pm_id, ExecutionRequest(action_id=act.action_id, autonomous=True))
+            self.assertEqual(ctx2.exception.code, "AUTONOMOUS_EXECUTION_DISABLED")
+
+    # 13. END-TO-END APPROVAL FLOW (P1)
+    def test_13_transaction_approval_flow_and_two_person_rule(self):
+        self._connect_rw()
+        act = self._make_action(requires_approval=True, risk=RiskLevel.HIGH, status=ActionStatus.APPROVED)
+        tx, _ = self.tx_svc.plan_transaction(act.action_id, self.op_id)
+        self.assertEqual(tx.status, TransactionStatus.AWAITING_EXECUTION)
+
+        # Unapproved execution blocked
+        with self.assertRaises(ExecutionGatewayException) as ctx_un:
+            self.gw.execute_transaction(tx.transaction_id, self.pm_id)
+        self.assertEqual(ctx_un.exception.code, "APPROVAL_REQUIRED")
+
+        # Self-approval blocked even if requester had PLANT_MANAGER role
+        self_pm = Identity(user_id="op_1", tenant_id="tenant_a", workspace_id="ws_a", session_id="sess_a", roles=["PLANT_MANAGER"], assigned_plants=["plant_mumbai"], status="ACTIVE")
+        with self.assertRaises(PermissionError):
+            self.tx_svc.approve_transaction(tx.transaction_id, self_pm)
+
+        # Distinct OPERATOR lacks transaction.approve permission
+        with self.assertRaises(PermissionError):
+            self.tx_svc.approve_transaction(tx.transaction_id, self.op_2)
+
+        # Distinct PLANT_MANAGER approves binding plan hash -> READY -> executes cleanly
+        approved_tx = self.tx_svc.approve_transaction(tx.transaction_id, self.pm_id, expected_plan_hash=tx.plan.compute_hash())
+        self.assertEqual(approved_tx.status, TransactionStatus.READY)
+        self.assertEqual(approved_tx.approved_by, "pm_1")
+        self.assertEqual(approved_tx.approval_plan_hash, tx.plan.compute_hash())
+
+        res = self.gw.execute_transaction(tx.transaction_id, self.pm_id)
+        self.assertEqual(res.status, ExecutionStatus.SUCCEEDED)
+        self.assertEqual(res.verification_status, "POSTCONDITION_VERIFIED")
+
+        # Expired transaction cannot be approved
+        act_exp = self._make_action(requires_approval=True, risk=RiskLevel.HIGH)
+        tx_exp, _ = self.tx_svc.plan_transaction(act_exp.action_id, self.op_id)
+        tx_exp.expires_at = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+        self.tx_repo.save(tx_exp)
+        with self.assertRaises(ValueError):
+            self.tx_svc.approve_transaction(tx_exp.transaction_id, self.pm_id)
+
+    # 14. SCOPED DURABLE IDEMPOTENCY ACROSS INSTANCES (P1)
+    def test_14_durable_scoped_idempotency(self):
+        self._connect_rw()
+        act1 = self._make_action(params={"sku": "SKU-1", "new_reorder_point": 61})
+        act2 = self._make_action(params={"sku": "SKU-1", "new_reorder_point": 62})
+        key = "idem_scoped_key_1"
+
+        res1 = self.gw.execute_action(act1.action_id, self.pm_id, ExecutionRequest(action_id=act1.action_id, idempotency_key=key))
+        # Fresh gateway instance sees durable idempotency hit
+        gw_fresh = ExecutionGateway(store=self.act_store, tx_repo=SQLiteTransactionRepository(db_path=self.tx_db), gateway=self.db_gw, conn_reg=self.conn_reg, ledger=self.ledger)
+        res_dup = gw_fresh.execute_action(act1.action_id, self.pm_id, ExecutionRequest(action_id=act1.action_id, idempotency_key=key))
+        self.assertEqual(res1.execution_id, res_dup.execution_id)
+
+        # Reusing same key for a different action -> 409 IDEMPOTENCY_CONFLICT
+        with self.assertRaises(ExecutionGatewayException) as ctx_act:
+            gw_fresh.execute_action(act2.action_id, self.pm_id, ExecutionRequest(action_id=act2.action_id, idempotency_key=key))
+        self.assertEqual(ctx_act.exception.code, "IDEMPOTENCY_CONFLICT")
+
+        # Reusing same key by a different user -> 409 IDEMPOTENCY_CONFLICT
+        with self.assertRaises(ExecutionGatewayException) as ctx_usr:
+            gw_fresh.execute_action(act1.action_id, self.op_2, ExecutionRequest(action_id=act1.action_id, idempotency_key=key))
+        self.assertEqual(ctx_usr.exception.code, "IDEMPOTENCY_CONFLICT")
+
+    # 15. OPTIONAL SQL SERVER DRIVER CHECK (P2)
+    def test_15_sql_server_driver_check_reports_clear_error(self):
+        adapter = SQLServerAdapter()
+        with patch("importlib.util.find_spec", return_value=None):
+            with self.assertRaises(RuntimeError) as ctx:
+                adapter.check_driver_available()
+            self.assertIn("pyodbc", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

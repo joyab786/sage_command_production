@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - feat/auth-revocation
+      - fix/industrial-execution-safety
 
 permissions:
   contents: read
@@ -112,7 +113,21 @@ jobs:
           rc=$?
           echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
 
-      - name: Run full backend suite (50 test files)
+      - name: Run Industrial Execution Safety regression suite
+        id: exec_safety
+        env:
+          PYTHONPATH: "${{ github.workspace }}"
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=long \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-industrial-safety.xml \
+            backend/test_industrial_execution_safety.py \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/industrial-safety.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Run full backend suite (51 test files)
         id: full_suite
         env:
           PYTHONPATH: "${{ github.workspace }}"
@@ -139,10 +154,12 @@ jobs:
           echo "P1 repo exit:     ${{ steps.p1_repo.outputs.exit_code }}"
           echo "E2E auth exit:    ${{ steps.e2e_auth.outputs.exit_code }}"
           echo "Required 6 exit:  ${{ steps.required_6.outputs.exit_code }}"
+          echo "Exec safety exit: ${{ steps.exec_safety.outputs.exit_code }}"
           echo "Full suite exit:  ${{ steps.full_suite.outputs.exit_code }}"
           if [ "${{ steps.p1_repo.outputs.exit_code }}" != "0" ] || \
              [ "${{ steps.e2e_auth.outputs.exit_code }}" != "0" ] || \
              [ "${{ steps.required_6.outputs.exit_code }}" != "0" ] || \
+             [ "${{ steps.exec_safety.outputs.exit_code }}" != "0" ] || \
              [ "${{ steps.full_suite.outputs.exit_code }}" != "0" ]; then
             exit 1
           fi

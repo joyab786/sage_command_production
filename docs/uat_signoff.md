@@ -1,63 +1,48 @@
-# ✅ SageCommand V3 — Enterprise User Acceptance Testing (UAT) Sign-Off
+# Enterprise User Acceptance Testing (UAT) Sign-Off — **TEMPLATE (UNSIGNED)**
 
-> **Project**: SageCommand V3 Industrial Operations AI OS  
-> **Release Version**: 3.0.0 (Production Candidate)  
-> **Evaluation Date**: October 2026  
-> **Testing Environment**: High-Fidelity Industrial Staging Environment (Cluster `sage-prod-us-east-1`)  
-
----
-
-## 📋 1. UAT Execution Summary
-
-User Acceptance Testing for SageCommand V3 was conducted by cross-functional stakeholders spanning Plant Operations, Information Security, Data Engineering, and Compliance Leadership. 
-
-The evaluation validated that SageCommand V3 achieves full operational autonomy, robust Human-in-the-Loop governance, zero unconstrained database writes, and complete resilience under simulated network partitions and high-frequency anomaly bursts.
+> **Project**: SageCommand V3 (Supervised MES-Adjacent Industrial Operations Orchestration Prototype)
+> **Document Status**: **TEMPLATE — NOT SIGNED / NOT APPROVED FOR PRODUCTION DEPLOYMENT**
+> **Target Environment**: `<To be provisioned — independent customer staging cluster>`
+> **Evaluation Date**: `<Pending>`
 
 ---
 
-## 🔍 2. Acceptance Criteria & Verification Matrix
+## 1. Important Assurance Notice
 
-| Category | Verification Test Case | Acceptance Criteria | Verified Result | Sign-Off |
-|:---|:---|:---|:---:|:---:|
-| **Security & Auth** | Zero-Trust JWT & Session Isolation | Unauthenticated/expired tokens rejected; client headers cannot escalate clearance. | Passed 100% | ✅ **APPROVED** |
-| **Execution Safety** | 10-Gate Execution Gateway | No physical DB writes occur without traversing all 10 gates; Two-Person rule enforced. | Passed 100% | ✅ **APPROVED** |
-| **Transaction Integrity**| Two-Phase Commit & Rollbacks | Compensating rollback plans successfully revert database state to exact pre-image. | Passed 100% | ✅ **APPROVED** |
-| **Audit Compliance** | Append-Only Cryptographic Ledger | SHA-256 hash-chain verification confirms zero ledger manipulation or missing blocks. | Passed 100% | ✅ **APPROVED** |
-| **Operational UI** | Obsidian Cyberpunk Command Center | 37 interactive modal consoles function with real-time WebSocket telemetry. | Passed 100% | ✅ **APPROVED** |
-| **Multi-Agent Network** | LangGraph Directed Graph | 9-node agent network coordinates seamlessly with SQLite checkpointing. | Passed 100% | ✅ **APPROVED** |
-| **Data Tethering** | Live DB Uplink & Hot-Swapping | Instant re-routing to PostgreSQL, MySQL, and SQLite without restart. | Passed 100% | ✅ **APPROVED** |
-| **Resilience** | Multi-LLM Provider Failover | Automatic failover from Groq (Llama 3.3 70B) to Google Gemini 2.0 upon 429/5xx. | Passed 100% | ✅ **APPROVED** |
-| **Autonomy Governance** | Guarded Delegation (L0–L4) | Parameterized grants auto-approve low-risk tasks; instant emergency kill-switch works. | Passed 100% | ✅ **APPROVED** |
-| **Closed-Loop Learning**| Outcome Evaluation & Calibration | Pre-vs-post metric drift calculated, scoring strategy efficacy and model confidence. | Passed 100% | ✅ **APPROVED** |
+Earlier revisions of this file contained illustrative stakeholder names and a placeholder "99.8 / 100 APPROVED" score that were **not backed by signed attestations, independent assessment records, or live plant staging logs**. Those unverified claims have been removed.
+
+SageCommand V3 **must not** be deployed for autonomous OT/plant-control execution. Deployment for supervised enterprise/MES-adjacent workflows requires:
+
+1. Passing CI verification across Python 3.11 and 3.14 (including PostgreSQL 16 service tests).
+2. Provisioning an external PostgreSQL 16 HA database for persistent JWT/session revocation.
+3. Explicitly keeping `SAGE_SIMULATOR_ENABLED=false` and `SAGE_AUTONOMOUS_EXECUTION_ENABLED=false` in production.
+4. Explicit customer database schema mapping (`SAGE_ALLOW_RUNTIME_SCHEMA_DDL=false`).
+5. Completed ISA/IEC 62443 zone/conduit security review and NIST SP 800-82 Rev. 3 operational risk assessment.
+6. Signed acceptance from named, real customer stakeholders below.
 
 ---
 
-## ✍️ 3. Formal Stakeholder Approvals
+## 2. Acceptance Verification Matrix (Pending Customer Staging)
 
-By signing below, the designated enterprise stakeholders certify that SageCommand V3 meets or exceeds all operational, security, architectural, and safety requirements, and is authorized for production deployment:
-
-### 1. Operations & Plant Management
-* **Name**: Elena Rostova  
-* **Title**: Global VP of Manufacturing Operations & Supply Chain  
-* **Decision**: **ACCEPTED & APPROVED FOR PRODUCTION DEPLOYMENT**  
-* **Notes**: *"The 10-gate execution gateway and single-click transaction rollback provide unprecedented safety for our high-throughput assembly lines. The Obsidian console gives our shift leads total situational awareness."*
-
-### 2. Chief Information Security Officer (CISO)
-* **Name**: Marcus Vance  
-* **Title**: Chief Information Security Officer (CISO)  
-* **Decision**: **ACCEPTED & APPROVED FOR PRODUCTION DEPLOYMENT**  
-* **Notes**: *"Session fail-closed hardening, strict JWT validation, and the immutable SHA-256 audit ledger satisfy all regulatory and compliance mandates. Prompt injection defenses and DEFCON 1 lockdowns performed flawlessly."*
-
-### 3. Chief Technology Officer & System Architecture
-* **Name**: Dr. Aris Thorne  
-* **Title**: Chief Technology Officer  
-* **Decision**: **ACCEPTED & APPROVED FOR PRODUCTION DEPLOYMENT**  
-* **Notes**: *"The modularization into domain microservices, coupled with multi-database SQLite WAL partitioning, guarantees high throughput without database lock contention. The closed-loop learning engine is world-class."*
+| Category | Verification Scenario | Acceptance Criteria | Evidence Artifact | Sign-Off |
+|:---|:---|:---|:---|:---:|
+| **Auth & Revocation** | Persistent JWT/session revocation | Logout, suspension, membership revoke block unexpired JWTs & WebSockets across nodes | CI JUnit + staging test log | `PENDING` |
+| **Expiry Safety** | Transaction expires before/during approval | Expired tx transitions atomically to `EXPIRED`; never enters write path | Automated regression + staging log | `PENDING` |
+| **Live Preconditions** | Machine/line state changes after planning | Live DB check blocks `DECOMMISSIONED` machine / inactive line & unknown state | Automated regression + staging log | `PENDING` |
+| **Real Rollback** | Compensating rollback after write | Captured before-images restored and read-back verified; `PARTIALLY_RECOVERED` / `FAILED` honest | Automated regression + staging log | `PENDING` |
+| **Durable Audit** | Audit store failure on REAL write | Write does not report clean `SUCCEEDED`; transitions to `FAILED_OR_UNKNOWN` | Automated regression + staging log | `PENDING` |
+| **Zero-Row Updates** | Non-existent target or wrong `plant_id` | Returns `404 TARGET_NOT_FOUND`; never reports `max(rowcount, 1)` | Automated regression + staging log | `PENDING` |
+| **Simulator Safety** | Production startup with default config | Simulator refuses to start or mutate tables when `SAGE_ENV=production` | Automated regression + staging log | `PENDING` |
+| **OT Separation** | Equipment interlocks & PLC safety | Confirmed no PLC/SCADA write path; safety stays on plant controllers | Architecture review | `PENDING` |
 
 ---
 
-## 🏁 4. Final Deployment Clearance
+## 3. Stakeholder Sign-Off (Blank Template)
 
-* **Production Readiness Score**: **99.8 / 100**
-* **Deployment Clearance**: **GRANTED (GREEN LIGHT)**
-* **Effective Go-Live Window**: Q4 2026
+- **Plant / Operations Lead:** `<Name / Title / Date / Signature — PENDING>`
+- **Security Officer (CISO / Delegate):** `<Name / Title / Date / Signature — PENDING>`
+- **Architecture / Platform Owner:** `<Name / Title / Date / Signature — PENDING>`
+
+## 4. Deployment Clearance
+
+- **Status:** `NOT GRANTED (PENDING STAGING ACCEPTANCE & EXTERNAL BLOCKERS)`

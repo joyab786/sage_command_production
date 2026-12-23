@@ -9,7 +9,7 @@
 [![Zero Trust](https://img.shields.io/badge/Security-Zero%20Trust%20RBAC%20%2F%20ABAC-red?style=for-the-badge)](./docs/security-v3.md)
 [![License](https://img.shields.io/badge/License-Proprietary%20%2F%20All%20Rights%20Reserved-red?style=for-the-badge)](./LICENSE)
 
-> **SageCommand OS V3** is a next-generation **Autonomous AI Operating System for Industrial Operations, Smart Manufacturing, and Supply Chain Command Centers**. It bridges real-time multi-modal industrial telemetry with stateful multi-agent reasoning, deterministic policy guardrails, a **10-Gate Execution Gateway**, and **Continuous Closed-Loop Learning** under strict Human-in-the-Loop (HITL) constraints.
+> **Scope & Readiness Notice (December 2026):** **SageCommand OS V3** is a **supervised, MES-adjacent industrial operations orchestration prototype** (inventory, supplier, maintenance-scheduling, production-plan, and incident workflows connected to relational business databases). **It is NOT an autonomous OT/PLC/SCADA plant-control platform** — no native OPC UA, Modbus, MQTT, or PLC/safety-controller drivers are implemented. Autonomous writes are **disabled by default** (`SAGE_AUTONOMOUS_EXECUTION_ENABLED=false`), the factory simulator is **blocked in production**, and physical safety interlocks must remain on dedicated PLCs / safety controllers per **ISA-95 / IEC 62264**, **ISA/IEC 62443**, and **NIST SP 800-82 Rev. 3**.
 
 ---
 
@@ -47,8 +47,8 @@ Full technical specifications, architectural baseline reports, API references, a
 | 🚀 **[Production Deployment Guide](./docs/deployment_guide.md)** | Docker, Kubernetes, Nginx reverse proxy, and environment variable configuration catalog. |
 | 🛠️ **[Operations & Maintenance Guide](./docs/maintenance_guide.md)** | Runbook for SQLite WAL mode, audit ledger verification, DLQ recovery, and failover. |
 | 🔄 **[Release Changelog & History](./docs/changelog.md)** | Detailed release notes detailing evolution across V1.0, V2.0, and the V3.0 Enterprise Architecture. |
-| 🧪 **[Automated Test Reports](./docs/test_reports.md)** | Full scorecard across 48 automated test suites (963+ passing tests, 100% pass rate). |
-| ✅ **[Enterprise UAT Sign-Off](./docs/uat_signoff.md)** | Formal stakeholder verification matrix and production go-live signoff. |
+| 🧪 **[Automated Test Reports](./docs/test_reports.md)** | CI-backed verification summary and reproducible GitHub Actions workflow links (supersedes historical static estimates). |
+| ✅ **[Enterprise UAT Sign-Off Template](./docs/uat_signoff.md)** | **Unsigned template** awaiting independent staging validation and stakeholder sign-off (not production-approved). |
 
 ---
 
@@ -228,23 +228,25 @@ The frontend is an **Obsidian Cyberpunk Command Center** engineered with Next.js
 
 ---
 
-## 🧪 Test Suite & Verification Scorecard
+### OT / Industrial Control Boundary (ISA-95 / IEC 62264, ISA/IEC 62443, NIST SP 800-82 Rev. 3)
 
-SageCommand V3 includes an automated test suite spanning **48 test files with 100% pass rate**:
+| Layer | Responsibility | Status in SageCommand V3 |
+|:---|:---|:---|
+| **Enterprise / MES-Adjacent Orchestration** | Inventory, supplier orders, production plans, maintenance work orders, incidents, approvals, audit | **Implemented** (relational DBs via SQLAlchemy; PostgreSQL/MySQL/SQLite; SQL Server requires optional `pyodbc`) |
+| **Supervisory Governance & Write Boundary** | RBAC/ABAC, persistent JWT/session revocation, two-person approvals, expiry checks, before-image compensation with read-back | **Implemented** (autonomous writes off by default; simulator blocked in production) |
+| **OT / Equipment Control (PLC / SCADA / Safety)** | Direct actuator commands, equipment interlocks, OPC UA / Modbus / MQTT protocols, hard real-time safety loops | **Out of Scope / Not Implemented** (must remain on dedicated industrial controllers) |
+
+---
+
+## 🧪 Test Suite & Reproducible CI Verification
+
+Run the complete backend suite from repository root (with `PYTHONPATH` set):
 
 ```bash
-cd backend
-pytest -v
+PYTHONPATH=. pytest -v backend/
 ```
 
-| Suite Category | Tests Run | Pass Rate | Key Invariants Verified |
-|:---|:---:|:---:|:---|
-| **Security & Fail-Closed** | 128 | 100% | Header injection blocked; session required for mutation; sanitized 500s |
-| **Execution Gateway** | 94 | 100% | 10 gates validated; two-person rule; pre-image rollback generation |
-| **Audit Ledger** | 72 | 100% | SHA-256 hash chaining; automated tamper detection verified |
-| **Domain Intelligence** | 340 | 100% | 30+ domain services tested for deterministic arithmetic and boundaries |
-| **Continuous Learning** | 154 | 100% | Verification reconciliation; metric drift; model confidence tuning |
-| **Frontend TypeScript** | Clean | 100% | `npx tsc --noEmit` and `npm run lint` clean with 0 errors |
+Historical static counts ("963+ tests") have been superseded by reproducible GitHub Actions CI runs (Python 3.11 & 3.14, SQLite + PostgreSQL 16 service container) with archived JUnit XML artifacts. See [docs/test_reports.md](./docs/test_reports.md) and [docs/uat_signoff.md](./docs/uat_signoff.md) for current verification status and open production blockers.
 
 ---
 

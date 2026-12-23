@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 try:
+    from core import config as config_mod
     from core.config import SAGE_ALLOWED_ORIGINS, IS_PRODUCTION
     from core.auth import verify_production_boot_guards
     from migrations.auth_revocation.runner import LATEST_AUTH_SCHEMA_VERSION
@@ -71,6 +72,7 @@ try:
 
 
 except (ImportError, ModuleNotFoundError):
+    from backend.core import config as config_mod
     from backend.core.config import SAGE_ALLOWED_ORIGINS, IS_PRODUCTION
     from backend.core.auth import verify_production_boot_guards
     from backend.migrations.auth_revocation.runner import LATEST_AUTH_SCHEMA_VERSION
@@ -140,12 +142,16 @@ async def lifespan(app: FastAPI):
     # 1. Production Startup Boot Guard
     verify_production_boot_guards()
 
-    # 2. Background Event Bus & Simulator Initialization
+    # 2. Background Event Bus & Optional Dev/Test Simulator Initialization
     print(" [Server Startup] Launching Internal Event Bus workers...")
     event_bus = get_event_bus()
     event_bus.start()
-    print(" [Server Startup] Launching Factory Simulator background anomaly generator...")
-    sim_task = asyncio.create_task(run_factory_simulation_loop(interval_seconds=40))
+    sim_task = None
+    if not config_mod.IS_PRODUCTION and config_mod.SAGE_SIMULATOR_ENABLED:
+        print(" [Server Startup] Launching Factory Simulator background anomaly generator (non-production opt-in)...")
+        sim_task = asyncio.create_task(run_factory_simulation_loop(interval_seconds=40))
+    else:
+        print(" [Server Startup] Factory Simulator disabled (production mode or SAGE_SIMULATOR_ENABLED=false).")
 
     if SAGE_CLOSED_LOOP_ENABLED and SAGE_VERIFICATION_EVENT_TRIGGER_ENABLED:
         print(" [Server Startup] Initializing Closed-Loop Learning Coordinator...")
@@ -189,12 +195,13 @@ async def lifespan(app: FastAPI):
     # Shutdown
     print(" [Server Shutdown] Stopping Auth Revocation background workers...")
     auth_session_service.stop_background_workers()
-    print(" [Server Shutdown] Cancelling Factory Simulator background anomaly generator...")
-    sim_task.cancel()
-    try:
-        await sim_task
-    except asyncio.CancelledError:
-        pass
+    if sim_task is not None:
+        print(" [Server Shutdown] Cancelling Factory Simulator background anomaly generator...")
+        sim_task.cancel()
+        try:
+            await sim_task
+        except asyncio.CancelledError:
+            pass
     print(" [Server Shutdown] Stopping Internal Event Bus workers...")
     event_bus = get_event_bus()
     await event_bus.stop()

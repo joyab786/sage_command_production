@@ -90,6 +90,17 @@ MEMORY_DB_PATH = "sage_memory.sqlite"
 SAGE_AUDIT_LEDGER_DB_PATH = os.getenv("SAGE_AUDIT_LEDGER_DB_PATH", "sage_audit_ledger.sqlite")
 SAGE_AUDIT_MAX_PAYLOAD_SIZE = int(os.getenv("SAGE_AUDIT_MAX_PAYLOAD_SIZE", 65536))  # 64 KB
 
+# --- INDUSTRIAL EXECUTION & SIMULATOR SAFETY GATES ---
+# Simulator is ALWAYS disabled in production and opt-in only in dev/test.
+SAGE_SIMULATOR_ENABLED = os.getenv("SAGE_SIMULATOR_ENABLED", "false").lower() in ("true", "1", "yes")
+# Autonomous / agent-initiated physical writes are disabled by default everywhere.
+SAGE_AUTONOMOUS_EXECUTION_ENABLED = os.getenv("SAGE_AUTONOMOUS_EXECUTION_ENABLED", "false").lower() in ("true", "1", "yes")
+# Runtime CREATE TABLE DDL against connected customer DBs is forbidden in production.
+SAGE_ALLOW_RUNTIME_SCHEMA_DDL = os.getenv(
+    "SAGE_ALLOW_RUNTIME_SCHEMA_DDL",
+    "false" if IS_PRODUCTION else "true",
+).lower() in ("true", "1", "yes")
+
 # --- TRANSACTION & ROLLBACK CONFIGURATION ---
 SAGE_TRANSACTIONS_DB_PATH = os.getenv("SAGE_TRANSACTIONS_DB_PATH", "sage_transactions.sqlite")
 SAGE_TRANSACTION_DEFAULT_TTL_SECONDS = int(os.getenv("SAGE_TRANSACTION_DEFAULT_TTL_SECONDS", 3600))  # 1 hour

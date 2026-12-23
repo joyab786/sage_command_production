@@ -86,6 +86,7 @@ SENSITIVE_PERMISSIONS: Set[str] = frozenset({
     "action.execute",
     "action.cancel",
     "transaction.plan",
+    "transaction.approve",
     "transaction.execute",
     "transaction.rollback",
     "transaction.cancel",

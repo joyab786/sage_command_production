@@ -33,9 +33,11 @@ class TransactionStatus(str, Enum):
     COMMITTING = "COMMITTING"
     COMMITTED = "COMMITTED"
     FAILED = "FAILED"
+    FAILED_OR_UNKNOWN = "FAILED_OR_UNKNOWN"
     ROLLBACK_PENDING = "ROLLBACK_PENDING"
     ROLLING_BACK = "ROLLING_BACK"
     ROLLED_BACK = "ROLLED_BACK"
+    PARTIALLY_RECOVERED = "PARTIALLY_RECOVERED"
     ROLLBACK_FAILED = "ROLLBACK_FAILED"
     CANCELLED = "CANCELLED"
     EXPIRED = "EXPIRED"
@@ -114,6 +116,7 @@ class TransactionPrecondition(BaseModel):
     expected_value: Any = Field(..., description="Required state value")
     actual_value: Optional[Any] = Field(default=None, description="Observed state value during validation")
     is_satisfied: bool = Field(default=False, description="Evaluation outcome")
+    source: Optional[str] = Field(default="UNVERIFIED", description="PARAMETER_CHECK | REQUIRES_LIVE_DB | LIVE_DB | UNVERIFIED")
     failure_message: Optional[str] = Field(default=None)
 
 
@@ -261,19 +264,61 @@ class TransactionPlan(BaseModel):
         return self
 
     def compute_hash(self) -> str:
-        """Calculates canonical SHA-256 fingerprint over core immutable plan fields."""
+        """Calculates canonical SHA-256 fingerprint over ALL safety-critical plan fields."""
+        canonical_preconditions = [
+            {
+                "precondition_id": p.precondition_id,
+                "precondition_type": p.precondition_type.value if hasattr(p.precondition_type, "value") else str(p.precondition_type),
+                "field": p.field,
+                "operator": p.operator,
+                "expected_value": p.expected_value,
+            }
+            for p in self.preconditions
+        ]
+        canonical_invariants = [
+            {
+                "invariant_id": inv.invariant_id,
+                "invariant_type": inv.invariant_type.value if hasattr(inv.invariant_type, "value") else str(inv.invariant_type),
+                "description": inv.description,
+                "rule_expression": inv.rule_expression,
+                "is_enforced": inv.is_enforced,
+            }
+            for inv in self.invariants
+        ]
+        canonical_rollback = {
+            "strategy": self.rollback_plan.strategy.value if hasattr(self.rollback_plan.strategy, "value") else str(self.rollback_plan.strategy),
+            "capability": self.rollback_plan.capability.value if hasattr(self.rollback_plan.capability, "value") else str(self.rollback_plan.capability),
+            "steps": self.rollback_plan.steps,
+            "limitations": self.rollback_plan.limitations,
+            "risk_level": self.rollback_plan.risk_level,
+        }
         canonical_dict = {
             "transaction_plan_id": self.transaction_plan_id,
             "transaction_plan_version": self.transaction_plan_version,
             "action_id": self.action_id,
             "action_type": self.action_type,
+            "action_version": self.action_version,
             "tenant_id": self.tenant_id,
             "workspace_id": self.workspace_id,
+            "session_id": self.session_id,
+            "plant_id": self.plant_id,
             "target": self.target,
             "parameters": self.parameters,
+            "preconditions": canonical_preconditions,
+            "invariants": canonical_invariants,
             "affected_resources": [r.model_dump() for r in self.affected_resources],
+            "expected_changes": self.expected_changes,
+            "rollback_plan": canonical_rollback,
+            "risk_level": self.risk_level,
+            "system_risk_level": self.system_risk_level,
+            "estimated_cost": self.estimated_cost,
+            "requires_approval": self.requires_approval,
+            "policy_reference": self.policy_reference,
+            "authorization_reference": self.authorization_reference,
             "data_mode": self.data_mode,
-            "expires_at": self.expires_at
+            "access_mode": self.access_mode,
+            "idempotency_key": self.idempotency_key,
+            "expires_at": self.expires_at,
         }
         encoded = json.dumps(canonical_dict, sort_keys=True, default=str).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
@@ -312,10 +357,15 @@ class Transaction(BaseModel):
     completed_at: Optional[str] = Field(default=None)
     expires_at: str = Field(...)
 
-    requested_by: str = Field(default="user_dev_01")
+    requested_by: str = Field(default="")
     approved_by: Optional[str] = Field(default=None)
+    approved_at: Optional[str] = Field(default=None)
+    approval_reference: Optional[str] = Field(default=None)
+    approval_plan_hash: Optional[str] = Field(default=None)
 
     idempotency_key: Optional[str] = Field(default=None)
+    before_images: List[Dict[str, Any]] = Field(default_factory=list)
+    execution_result_json: Optional[str] = Field(default=None)
 
     rollback_supported: RollbackCapability = Field(default=RollbackCapability.UNKNOWN)
     rollback_status: str = Field(default="NOT_INITIATED")
@@ -410,6 +460,20 @@ class TransactionRevalidateResponse(BaseModel):
 
 class TransactionCancelResponse(BaseModel):
     """Response envelope for POST /api/v3/transactions/{transaction_id}/cancel."""
+    success: bool
+    request_id: str
+    message: str
+    transaction: Transaction
+
+
+class TransactionApproveRequest(BaseModel):
+    """Payload for POST /api/v3/transactions/{transaction_id}/approve."""
+    reason: str = Field(default="Approved for supervised execution", min_length=1, max_length=512)
+    expected_plan_hash: Optional[str] = Field(default=None, description="Optional SHA-256 hash reviewed by approver")
+
+
+class TransactionApproveResponse(BaseModel):
+    """Response envelope for POST /api/v3/transactions/{transaction_id}/approve."""
     success: bool
     request_id: str
     message: str

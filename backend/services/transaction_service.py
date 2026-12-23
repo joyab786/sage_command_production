@@ -6,11 +6,14 @@ Acts as the mandatory deterministic boundary between Policy/Approval and future 
 Maintains: LLMs reason. Deterministic systems enforce. Transactions protect state.
 """
 
+import ast
+import operator
 import uuid
 import json
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any, Tuple
+from sqlalchemy import text, inspect
 
 try:
     from core.config import SAGE_TRANSACTIONS_DB_PATH, SAGE_TRANSACTION_DEFAULT_TTL_SECONDS
@@ -74,6 +77,80 @@ except ModuleNotFoundError:
 logger = logging.getLogger("sagecommand.transaction")
 
 
+_SAFE_BINOPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+}
+_SAFE_UNARYOPS = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+    ast.Not: operator.not_,
+}
+_SAFE_CMPOPS = {
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+}
+
+
+def evaluate_invariant_expression(expr: str, ctx: Dict[str, Any]) -> Tuple[Optional[bool], str]:
+    """Safely evaluates declarative business invariant expressions via AST whitelist (no eval()).
+
+    Returns:
+      (True, 'OK') on satisfied
+      (False, 'VIOLATED: ...') on violation
+      (None, 'UNKNOWN_OPERAND: ...') on missing data or unsupported syntax (fail closed!)
+    """
+    if not expr or not isinstance(expr, str):
+        return None, "EMPTY_EXPRESSION"
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError as exc:
+        return None, f"INVALID_EXPRESSION: {exc}"
+
+    def _eval(node):
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id not in ctx or ctx[node.id] is None:
+                raise KeyError(node.id)
+            return ctx[node.id]
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_UNARYOPS:
+            return _SAFE_UNARYOPS[type(node.op)](_eval(node.operand))
+        if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BINOPS:
+            return _SAFE_BINOPS[type(node.op)](_eval(node.left), _eval(node.right))
+        if isinstance(node, ast.BoolOp):
+            vals = [_eval(v) for v in node.values]
+            if isinstance(node.op, ast.And):
+                return all(vals)
+            if isinstance(node.op, ast.Or):
+                return any(vals)
+        if isinstance(node, ast.Compare):
+            left = _eval(node.left)
+            for op, comp in zip(node.ops, node.comparators):
+                if type(op) not in _SAFE_CMPOPS:
+                    raise ValueError(f"Unsupported comparator: {type(op).__name__}")
+                right = _eval(comp)
+                if not _SAFE_CMPOPS[type(op)](left, right):
+                    return False
+                left = right
+            return True
+        raise ValueError(f"Unsupported expression construct: {type(node).__name__}")
+
+    try:
+        res = bool(_eval(tree))
+        return (True, "OK") if res else (False, f"VIOLATED: {expr}")
+    except KeyError as missing:
+        return None, f"UNKNOWN_OPERAND: {missing}"
+    except Exception as exc:
+        return None, f"EVALUATION_ERROR: {exc}"
+
+
 # =====================================================================
 # 1. TRANSACTION STATE MACHINE
 # =====================================================================
@@ -117,12 +194,14 @@ class TransactionStateMachine:
             TransactionStatus.COMMITTING,
             TransactionStatus.COMMITTED,
             TransactionStatus.FAILED,
+            TransactionStatus.FAILED_OR_UNKNOWN,
             TransactionStatus.ROLLBACK_PENDING,
             TransactionStatus.ROLLING_BACK
         ],
         TransactionStatus.COMMITTING: [
             TransactionStatus.COMMITTED,
             TransactionStatus.FAILED,
+            TransactionStatus.FAILED_OR_UNKNOWN,
             TransactionStatus.ROLLBACK_PENDING,
             TransactionStatus.ROLLING_BACK
         ],
@@ -132,15 +211,25 @@ class TransactionStateMachine:
         ],
         TransactionStatus.ROLLBACK_PENDING: [
             TransactionStatus.ROLLING_BACK,
+            TransactionStatus.PARTIALLY_RECOVERED,
             TransactionStatus.ROLLBACK_FAILED,
             TransactionStatus.ROLLED_BACK
         ],
         TransactionStatus.ROLLING_BACK: [
             TransactionStatus.ROLLED_BACK,
+            TransactionStatus.PARTIALLY_RECOVERED,
+            TransactionStatus.ROLLBACK_FAILED
+        ],
+        TransactionStatus.PARTIALLY_RECOVERED: [
+            TransactionStatus.ROLLING_BACK,
             TransactionStatus.ROLLBACK_FAILED
         ],
         TransactionStatus.FAILED: [
             TransactionStatus.CANCELLED,
+            TransactionStatus.ROLLBACK_PENDING,
+            TransactionStatus.ROLLING_BACK
+        ],
+        TransactionStatus.FAILED_OR_UNKNOWN: [
             TransactionStatus.ROLLBACK_PENDING,
             TransactionStatus.ROLLING_BACK
         ],
@@ -369,41 +458,57 @@ class TransactionPlanner:
         return resources
 
     def _derive_preconditions(self, action: Action) -> List[TransactionPrecondition]:
-        """Generates deterministic preconditions that must hold prior to execution."""
+        """Generates preconditions honestly marked REQUIRES_LIVE_DB (never hardcoded True)."""
         preconditions = []
         act_type = action.action_type.value if hasattr(action.action_type, "value") else str(action.action_type)
         params = action.parameters or {}
 
-        # 1. Base Resource Version Precondition
+        # 1. Resource Existence / Version Precondition (must be verified live against DB)
         if action.target and action.target.resource_id:
             preconditions.append(TransactionPrecondition(
                 precondition_type=PreconditionType.VERSION_CHECK,
                 field=f"{action.target.resource_id}.version",
                 operator="==",
                 expected_value=1,
-                actual_value=1,
-                is_satisfied=True
+                actual_value=None,
+                is_satisfied=False,
+                source="REQUIRES_LIVE_DB"
             ))
 
-        # 2. Action-Specific Domain Preconditions
+        # 2. Action-Specific Domain Preconditions (no fabricated OPERATIONAL/ACTIVE defaults)
         if act_type in ("MOVE_INVENTORY", "REORDER_INVENTORY", "ADJUST_REORDER_POINT"):
-            qty = params.get("quantity") or params.get("new_reorder_point", 0)
-            preconditions.append(TransactionPrecondition(
-                precondition_type=PreconditionType.INVENTORY_LEVEL,
-                field="quantity",
-                operator=">=",
-                expected_value=0,
-                actual_value=qty,
-                is_satisfied=(qty >= 0)
-            ))
+            raw_qty = params.get("quantity")
+            if raw_qty is None:
+                raw_qty = params.get("new_reorder_point")
+            if raw_qty is not None:
+                preconditions.append(TransactionPrecondition(
+                    precondition_type=PreconditionType.INVENTORY_LEVEL,
+                    field="quantity",
+                    operator=">=",
+                    expected_value=0,
+                    actual_value=raw_qty,
+                    is_satisfied=(isinstance(raw_qty, (int, float)) and not isinstance(raw_qty, bool) and raw_qty >= 0),
+                    source="PARAMETER_CHECK"
+                ))
+            else:
+                preconditions.append(TransactionPrecondition(
+                    precondition_type=PreconditionType.INVENTORY_LEVEL,
+                    field="quantity",
+                    operator=">=",
+                    expected_value=0,
+                    actual_value=None,
+                    is_satisfied=False,
+                    source="REQUIRES_LIVE_DB"
+                ))
         elif act_type in ("SCHEDULE_MAINTENANCE", "CREATE_MAINTENANCE_WORK_ORDER"):
             preconditions.append(TransactionPrecondition(
                 precondition_type=PreconditionType.MACHINE_STATUS,
                 field="machine.status",
                 operator="!=",
                 expected_value="DECOMMISSIONED",
-                actual_value="OPERATIONAL",
-                is_satisfied=True
+                actual_value=None,
+                is_satisfied=False,
+                source="REQUIRES_LIVE_DB"
             ))
         elif act_type in ("RESCHEDULE_PRODUCTION", "CHANGE_PRODUCTION_PLAN"):
             preconditions.append(TransactionPrecondition(
@@ -411,8 +516,9 @@ class TransactionPlanner:
                 field="production_line.status",
                 operator="==",
                 expected_value="ACTIVE",
-                actual_value="ACTIVE",
-                is_satisfied=True
+                actual_value=None,
+                is_satisfied=False,
+                source="REQUIRES_LIVE_DB"
             ))
 
         return preconditions
@@ -479,8 +585,9 @@ class TransactionPlanner:
                         field=f"{to_wh}.quantity",
                         operator=">=",
                         expected_value=qty,
-                        actual_value=qty,
-                        is_satisfied=True
+                        actual_value=None,
+                        is_satisfied=False,
+                        source="REQUIRES_LIVE_DB"
                     )
                 ],
                 limitations=["Requires target warehouse to retain original transferred inventory"],
@@ -536,8 +643,14 @@ class TransactionValidationService:
     def __init__(self, store: ActionStore = action_store):
         self.store = store
 
-    def validate(self, transaction: Transaction, identity: Identity) -> TransactionValidationResult:
-        """Evaluates all safety, scoping, integrity, and precondition gates."""
+    def validate(
+        self,
+        transaction: Transaction,
+        identity: Identity,
+        engine=None,
+        require_live_state: bool = False,
+    ) -> TransactionValidationResult:
+        """Evaluates all safety, scoping, integrity, live precondition, and invariant gates."""
         blocking_reasons = []
         warnings = []
         reason_codes = []
@@ -555,33 +668,124 @@ class TransactionValidationService:
                 blocking_reasons.append("Action hash mismatch: underlying action definition has been altered.")
                 reason_codes.append("ACTION_TAMPERED")
 
-        # 2. Tenant Isolation
+        # 2. Tenant & Workspace Isolation
         if plan.tenant_id != identity.tenant_id:
             blocking_reasons.append("Tenant isolation violation: Transaction tenant does not match identity context.")
             reason_codes.append("TENANT_ISOLATION_VIOLATION")
 
-        # 3. Expiration Check
+        # 3. Expiration Check (never swallow invalid timestamps)
         now_dt = datetime.now(timezone.utc)
         try:
             exp_dt = datetime.fromisoformat(plan.expires_at.replace("Z", "+00:00"))
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+        except (ValueError, TypeError, AttributeError):
+            blocking_reasons.append("Invalid expiration timestamp.")
+            reason_codes.append("INVALID_EXPIRATION")
+        else:
             if now_dt >= exp_dt:
                 blocking_reasons.append(f"Transaction plan expired at {plan.expires_at}.")
                 reason_codes.append("TRANSACTION_EXPIRED")
                 conflict = ConflictType.APPROVAL_EXPIRED
-        except Exception:
-            blocking_reasons.append("Invalid expiration timestamp.")
-            reason_codes.append("INVALID_EXPIRATION")
 
         # 4. Data Mode Boundary Check
         if plan.data_mode == "SIMULATION" and transaction.data_mode == "REAL":
             blocking_reasons.append("Simulation transaction cannot be promoted to REAL data mode.")
             reason_codes.append("DATA_MODE_PROMOTION_PROHIBITED")
 
-        # 5. Preconditions Verification
+        # 5. Live State Inspection (when DB engine provided)
+        live_ctx: Dict[str, Any] = {}
+        if plan.estimated_cost and isinstance(plan.estimated_cost, dict) and plan.estimated_cost.get("value") is not None:
+            live_ctx["estimated_cost"] = plan.estimated_cost["value"]
+        params = plan.parameters or {}
+        if params.get("quantity") is not None:
+            live_ctx["quantity"] = params["quantity"]
+        elif params.get("new_reorder_point") is not None:
+            live_ctx["quantity"] = params["new_reorder_point"]
+        if params.get("reorder_point") is not None:
+            live_ctx["reorder_point"] = params["reorder_point"]
+        if engine is not None:
+            try:
+                insp = inspect(engine)
+                tables = set(insp.get_table_names())
+                with engine.connect() as conn:
+                    plant_id = plan.plant_id or (plan.target or {}).get("plant_id")
+                    sku = params.get("sku") or (plan.target or {}).get("resource_id")
+                    if "inventory" in tables and sku:
+                        cols = {c["name"] for c in insp.get_columns("inventory")}
+                        if "plant_id" in cols and plant_id:
+                            row = conn.execute(
+                                text("SELECT quantity, reorder_point FROM inventory WHERE sku = :sku AND plant_id = :plant_id"),
+                                {"sku": sku, "plant_id": plant_id},
+                            ).mappings().fetchone()
+                        else:
+                            row = conn.execute(
+                                text("SELECT quantity, reorder_point FROM inventory WHERE sku = :sku"),
+                                {"sku": sku},
+                            ).mappings().fetchone()
+                        if row:
+                            if row.get("quantity") is not None:
+                                live_ctx["quantity"] = row["quantity"]
+                            if row.get("reorder_point") is not None:
+                                live_ctx["reorder_point"] = row["reorder_point"]
+                    if "machines" in tables:
+                        m_id = params.get("machine_id") or (plan.target or {}).get("resource_id")
+                        if m_id:
+                            mrow = conn.execute(
+                                text("SELECT status FROM machines WHERE machine_id = :m_id"),
+                                {"m_id": m_id},
+                            ).mappings().fetchone()
+                            if mrow and mrow.get("status") is not None:
+                                live_ctx["machine.status"] = mrow["status"]
+                    if "production_lines" in tables:
+                        l_id = params.get("line_id") or (plan.target or {}).get("resource_id")
+                        if l_id:
+                            lrow = conn.execute(
+                                text("SELECT status FROM production_lines WHERE line_id = :l_id"),
+                                {"l_id": l_id},
+                            ).mappings().fetchone()
+                            if lrow and lrow.get("status") is not None:
+                                live_ctx["production_line.status"] = lrow["status"]
+            except Exception as live_err:
+                if require_live_state:
+                    blocking_reasons.append(f"Live state query failed: {live_err}")
+                    reason_codes.append("LIVE_STATE_UNAVAILABLE")
+                else:
+                    warnings.append(f"Live state unavailable during planning: {live_err}")
+
+        # 6. Preconditions Verification (never trust stale hardcoded True for REQUIRES_LIVE_DB)
         checked_preconditions = []
         for prec in plan.preconditions:
             prec_dict = prec.model_dump()
-            if not prec.is_satisfied:
+            source = prec.source or "UNVERIFIED"
+            if source == "REQUIRES_LIVE_DB":
+                if prec.field in live_ctx:
+                    observed = live_ctx[prec.field]
+                    ok_val, _ = evaluate_invariant_expression(
+                        f"obs {prec.operator} exp",
+                        {"obs": observed, "exp": prec.expected_value},
+                    )
+                    prec_dict["actual_value"] = observed
+                    prec_dict["source"] = "LIVE_DB"
+                    if ok_val is True:
+                        prec_dict["outcome"] = "SATISFIED"
+                        prec_dict["is_satisfied"] = True
+                    else:
+                        blocking_reasons.append(f"Live precondition failed: {prec.field}={observed} not {prec.operator} {prec.expected_value}")
+                        reason_codes.append("PRECONDITION_FAILED")
+                        prec_dict["outcome"] = "FAILED"
+                        prec_dict["is_satisfied"] = False
+                elif require_live_state:
+                    blocking_reasons.append(f"Live precondition could not be verified: {prec.field} unavailable.")
+                    reason_codes.append("LIVE_PRECONDITION_UNAVAILABLE")
+                    prec_dict["outcome"] = "UNKNOWN"
+                    prec_dict["is_satisfied"] = False
+                else:
+                    warnings.append(f"Precondition '{prec.field}' requires live database verification before execution.")
+                    reason_codes.append("LIVE_PRECONDITION_PENDING")
+                    prec_dict["outcome"] = "PENDING_LIVE_CHECK"
+                    prec_dict["is_satisfied"] = False
+            elif not prec.is_satisfied:
                 blocking_reasons.append(f"Precondition failed: {prec.field} {prec.operator} {prec.expected_value}")
                 reason_codes.append("PRECONDITION_FAILED")
                 prec_dict["outcome"] = "FAILED"
@@ -589,14 +793,31 @@ class TransactionValidationService:
                 prec_dict["outcome"] = "SATISFIED"
             checked_preconditions.append(prec_dict)
 
-        # 6. Business Invariants Verification
+        # 7. Business Invariants Evaluation (real AST evaluation — never fake ENFORCED)
         checked_invariants = []
         for inv in plan.invariants:
             inv_dict = inv.model_dump()
-            inv_dict["status"] = "ENFORCED"
+            res_ok, detail = evaluate_invariant_expression(inv.rule_expression, live_ctx)
+            if res_ok is True:
+                inv_dict["status"] = "SATISFIED"
+                inv_dict["evaluation_detail"] = detail
+            elif res_ok is False:
+                inv_dict["status"] = "VIOLATED"
+                inv_dict["evaluation_detail"] = detail
+                blocking_reasons.append(f"Business invariant violated: {inv.rule_expression}")
+                reason_codes.append("INVARIANT_VIOLATED")
+            else:
+                inv_dict["evaluation_detail"] = detail
+                if require_live_state:
+                    inv_dict["status"] = "UNKNOWN"
+                    blocking_reasons.append(f"Business invariant cannot be evaluated: {inv.rule_expression} ({detail})")
+                    reason_codes.append("INVARIANT_UNKNOWN")
+                else:
+                    inv_dict["status"] = "PENDING_LIVE_CHECK"
+                    warnings.append(f"Invariant '{inv.rule_expression}' deferred pending live state ({detail}).")
             checked_invariants.append(inv_dict)
 
-        # 7. Policy Reference Check
+        # 8. Policy Reference Check
         if plan.policy_reference:
             pol_dec = plan.policy_reference.get("decision")
             if pol_dec in (PolicyEffect.DENY.value, "DENY"):
@@ -606,7 +827,7 @@ class TransactionValidationService:
                 warnings.append("Policy Engine placed transaction on HOLD.")
                 reason_codes.append("POLICY_HOLD")
 
-        # 8. Rollback Capability Verification
+        # 9. Rollback Capability Verification
         if plan.rollback_plan.capability == RollbackCapability.NOT_SUPPORTED:
             warnings.append("Warning: This transaction cannot be automatically rolled back post-execution.")
             reason_codes.append("ROLLBACK_NOT_SUPPORTED")
@@ -716,17 +937,23 @@ class TransactionRevalidationService:
                 base_result.reason_codes.append("POLICY_CHANGED")
                 conflict = ConflictType.POLICY_CHANGED
 
-        # 3. Expiration Check
+        # 3. Expiration Check (fail closed on parse errors)
         now_dt = datetime.now(timezone.utc)
         try:
             exp_dt = datetime.fromisoformat(plan.expires_at.replace("Z", "+00:00"))
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+        except (ValueError, TypeError, AttributeError):
+            base_result.valid = False
+            base_result.blocking_reasons.append("Invalid expiration timestamp.")
+            base_result.reason_codes.append("INVALID_EXPIRATION")
+            conflict = ConflictType.APPROVAL_EXPIRED
+        else:
             if now_dt >= exp_dt:
                 base_result.valid = False
                 base_result.blocking_reasons.append(f"Transaction plan has expired ({plan.expires_at}).")
                 base_result.reason_codes.append("TRANSACTION_EXPIRED")
                 conflict = ConflictType.APPROVAL_EXPIRED
-        except Exception:
-            pass
 
         base_result.conflict_type = conflict
         if not base_result.valid:
@@ -795,9 +1022,12 @@ class TransactionService:
             }, severity="WARNING")
             raise PermissionError(f"Authorization Denied: {auth_dec.reason}")
 
-        # 2. Idempotency Check
+        # 2. Idempotency Check (scoped by tenant + workspace when supported)
         if idempotency_key:
-            existing_tx = self.repo.get_by_idempotency_key(idempotency_key, identity.tenant_id)
+            try:
+                existing_tx = self.repo.get_by_idempotency_key(idempotency_key, identity.tenant_id, workspace_id=identity.workspace_id)
+            except TypeError:
+                existing_tx = self.repo.get_by_idempotency_key(idempotency_key, identity.tenant_id)
             if existing_tx:
                 # Check for parameter compatibility
                 if existing_tx.action_id == action_id:
@@ -1001,6 +1231,73 @@ class TransactionService:
         )
 
         return tx
+
+    def approve_transaction(
+        self,
+        transaction_id: str,
+        identity: Identity,
+        expected_plan_hash: Optional[str] = None,
+        reason: str = "Approved for supervised execution",
+    ) -> Transaction:
+        """Records traceable human approval bound to plan hash and enforces two-person rule."""
+        tx = self.get_transaction(transaction_id, identity)
+        if not tx:
+            raise KeyError(f"Transaction '{transaction_id}' not found.")
+
+        scope = AuthorizationScope(
+            tenant_id=identity.tenant_id,
+            workspace_id=tx.workspace_id,
+            session_id=identity.session_id,
+            plant_id=tx.plant_id,
+        )
+        auth_ctx = AuthorizationContext(
+            identity=identity.to_user_identity(),
+            required_permission="transaction.approve",
+            scope=scope,
+            data_mode=tx.data_mode,
+        )
+        auth_dec = self.planner.auth_svc.evaluate(auth_ctx)
+        if auth_dec.effect != AuthzDecisionEffect.ALLOW:
+            raise PermissionError(f"Approval denied: {auth_dec.reason}")
+
+        # Two-person rule: proposer/requester cannot self-approve a guarded transaction
+        if tx.plan.requires_approval and tx.requested_by and tx.requested_by == identity.user_id:
+            log_security_event(
+                "TRANSACTION_SELF_APPROVAL_DENIED",
+                {"user_id": identity.user_id, "transaction_id": transaction_id},
+                severity="WARNING",
+            )
+            raise PermissionError("TWO_PERSON_RULE_VIOLATION: Requester cannot approve their own transaction.")
+
+        now_dt = datetime.now(timezone.utc)
+        approval_ref = f"appr_{uuid.uuid4().hex[:12]}"
+        updated = self.repo.record_approval_atomic(
+            transaction_id=transaction_id,
+            tenant_id=identity.tenant_id,
+            workspace_id=tx.workspace_id,
+            approved_by=identity.user_id,
+            approved_at=now_dt.isoformat(),
+            approval_reference=approval_ref,
+            expected_plan_hash=expected_plan_hash or tx.plan.compute_hash(),
+            now_utc=now_dt,
+        )
+        if not updated:
+            raise KeyError(f"Transaction '{transaction_id}' not found.")
+
+        self._record_audit_event(
+            EventType.APPROVAL_GRANTED,
+            identity,
+            updated.transaction_id,
+            updated.action_id,
+            EventStatus.SUCCESS,
+            {
+                "approved_by": identity.user_id,
+                "approval_reference": approval_ref,
+                "approval_plan_hash": updated.approval_plan_hash,
+                "reason": reason,
+            },
+        )
+        return updated
 
     def _record_audit_event(
         self,

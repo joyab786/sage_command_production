@@ -1254,35 +1254,58 @@ print("PASS_FAIL_CLOSED")
                 self.assertEqual(resp_eval.status_code, 200)
                 self.assertTrue(resp_eval.json().get("success"))
 
-                # 6. Transaction execute (planned from an action)
-                act_plan = Action(
-                    action_type="ADJUST_REORDER_POINT",
-                    tenant_id="tenant_prod_positive",
-                    workspace_id="workspace_default",
-                    session_id="session_prod_pos_01",
-                    status=ActionStatus.APPROVED,
-                    requires_approval=False,
-                    system_risk_level=RiskLevel.LOW,
-                    parameters={"sku": "SKU-PROD-03", "reorder_point": 30},
-                    target={"resource_type": "INVENTORY_ITEM", "resource_id": "SKU-PROD-03", "plant_id": "plant_mumbai"},
-                    reason={"summary": "Production positive test transaction", "reason_code": "STOCK_LOW", "trigger": "MANUAL", "business_impact": "LOW"}
-                )
-                action_store.save(act_plan)
+                # 6. Transaction execute (planned from an action against an explicit READ_WRITE DB)
+                import tempfile, sqlite3, os
+                with tempfile.TemporaryDirectory() as rw_dir:
+                    rw_db = os.path.join(rw_dir, "prod_tx_rw.sqlite").replace("\\", "/")
+                    with sqlite3.connect(rw_db) as sconn:
+                        sconn.execute("CREATE TABLE inventory (sku TEXT NOT NULL, plant_id TEXT NOT NULL, reorder_point INT, quantity INT, location TEXT, PRIMARY KEY (sku, plant_id))")
+                        sconn.execute("INSERT INTO inventory VALUES ('SKU-PROD-03', 'plant_mumbai', 10, 100, 'A1')")
+                        sconn.commit()
+                    rw_create = self.client.post(
+                        "/api/v3/database/connections",
+                        json={
+                            "database_type": "SQLITE",
+                            "connection_string": f"sqlite:///{rw_db}",
+                            "access_mode": "READ_WRITE",
+                            "data_mode": "REAL",
+                            "plant_id": "plant_mumbai",
+                        },
+                        headers=headers,
+                    )
+                    self.assertEqual(rw_create.status_code, 201)
 
-                resp_plan = self.client.post(
-                    "/api/v3/transactions/plan",
-                    json={"action_id": act_plan.action_id, "idempotency_key": f"idemp_{time.time_ns()}"},
-                    headers=headers
-                )
-                self.assertEqual(resp_plan.status_code, 201)
-                tx_id = resp_plan.json()["transaction"]["transaction_id"]
+                    act_plan = Action(
+                        action_type="ADJUST_REORDER_POINT",
+                        tenant_id="tenant_prod_positive",
+                        workspace_id="workspace_default",
+                        session_id="session_prod_pos_01",
+                        status=ActionStatus.APPROVED,
+                        requires_approval=False,
+                        system_risk_level=RiskLevel.LOW,
+                        parameters={"sku": "SKU-PROD-03", "new_reorder_point": 30},
+                        target={"resource_type": "INVENTORY_ITEM", "resource_id": "SKU-PROD-03", "plant_id": "plant_mumbai"},
+                        reason={"summary": "Production positive test transaction", "reason_code": "STOCK_LOW", "trigger": "MANUAL", "business_impact": "LOW"}
+                    )
+                    action_store.save(act_plan)
 
-                resp_tx = self.client.post(
-                    f"/api/v3/transactions/{tx_id}/execute",
-                    headers=headers
-                )
-                self.assertEqual(resp_tx.status_code, 200)
-                self.assertTrue(resp_tx.json().get("success"))
+                    resp_plan = self.client.post(
+                        "/api/v3/transactions/plan",
+                        json={"action_id": act_plan.action_id, "idempotency_key": f"idemp_{time.time_ns()}"},
+                        headers=headers
+                    )
+                    self.assertEqual(resp_plan.status_code, 201)
+                    tx_id = resp_plan.json()["transaction"]["transaction_id"]
+
+                    resp_tx = self.client.post(
+                        f"/api/v3/transactions/{tx_id}/execute",
+                        headers=headers
+                    )
+                    self.assertEqual(resp_tx.status_code, 200, resp_tx.text)
+                    self.assertTrue(resp_tx.json().get("success"))
+                    self.assertEqual(resp_tx.json()["result"]["verification_status"], "POSTCONDITION_VERIFIED")
+                    with sqlite3.connect(rw_db) as sconn:
+                        self.assertEqual(sconn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-PROD-03' AND plant_id='plant_mumbai'").fetchone()[0], 30)
         finally:
             auth_svc.repository.engine.dispose()
             if auth_tmpdir:

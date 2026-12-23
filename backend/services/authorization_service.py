@@ -76,6 +76,7 @@ CANONICAL_PERMISSIONS: List[Permission] = [
     Permission(permission_id="transaction.read", resource="transaction", action="read", description="View transaction plan and status"),
     Permission(permission_id="transaction.validate", resource="transaction", action="validate", description="Trigger validation or revalidation on transaction plan"),
     Permission(permission_id="transaction.cancel", resource="transaction", action="cancel", description="Cancel planned transaction before execution"),
+    Permission(permission_id="transaction.approve", resource="transaction", action="approve", description="Approve transaction plan awaiting human authorization", is_sensitive=True),
     Permission(permission_id="transaction.execute", resource="transaction", action="execute", description="Execute approved multi-action transaction plan", is_sensitive=True),
     Permission(permission_id="transaction.rollback", resource="transaction", action="rollback", description="Rollback executed multi-action transaction plan", is_sensitive=True),
     
@@ -341,7 +342,7 @@ SYSTEM_ROLES: List[Role] = [
         role_id="PLANT_MANAGER",
         name="Plant Manager",
         scope_type=RoleScopeType.PLANT,
-        permissions=["action.approve", "production.schedule", "transaction.rollback", "ontology.manage", "knowledge_graph.manage", "digital_twin.manage", "data_quality.manage", "incidents.admin", "rca.admin", "blast_radius.admin", "sop_rag.ingest", "sop_rag.admin", "memory.verify", "memory.admin", "mission.review", "mission.admin", "mission.verification.cancel", "autonomy.grant", "learning.prediction.record"],
+        permissions=["action.approve", "transaction.approve", "production.schedule", "transaction.rollback", "ontology.manage", "knowledge_graph.manage", "digital_twin.manage", "data_quality.manage", "incidents.admin", "rca.admin", "blast_radius.admin", "sop_rag.ingest", "sop_rag.admin", "memory.verify", "memory.admin", "mission.review", "mission.admin", "mission.verification.cancel", "autonomy.grant", "learning.prediction.record"],
         inherits_from=["OPERATOR", "SAFETY_MANAGER", "SUPPLY_CHAIN_MANAGER"],
         description="Senior plant authority responsible for approving high-risk actions, production schedules, and transaction rollbacks.",
         is_system_role=True
