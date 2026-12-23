@@ -808,11 +808,11 @@ class ExecutionGateway:
                     400, "APPROVAL_HASH_MISMATCH", "Transaction plan changed after approval; re-approval required."
                 )
 
-        # Gate 9: Cross-Worker Atomic Claim (BEGIN IMMEDIATE) — also atomically re-checks expiry!
+        # Gate 9: Cross-Worker Atomic Claim (BEGIN IMMEDIATE) — also atomically re-checks expiry & issues fencing token!
         allowed_states = [TransactionStatus.READY] if (tx.plan and tx.plan.requires_approval) else [
             TransactionStatus.READY, TransactionStatus.PLANNED, TransactionStatus.AWAITING_EXECUTION
         ]
-        claimed, claim_reason, cur_status = self.tx_repo.claim_for_execution_atomic(
+        claimed, claim_reason, cur_status, fencing_token = self.tx_repo.claim_for_execution_atomic(
             transaction_id=transaction_id,
             tenant_id=identity.tenant_id,
             workspace_id=ws_id,
@@ -879,6 +879,7 @@ class ExecutionGateway:
                 dry_run=dry_run,
                 persist_before_images_for_tx=(transaction_id, identity.tenant_id),
                 expiry_candidates=exp_candidates,
+                fencing_context=(transaction_id, identity.tenant_id, self._worker_id, fencing_token, TransactionStatus.EXECUTING.value),
             )
             end_time = datetime.now(timezone.utc).isoformat()
 
@@ -926,6 +927,8 @@ class ExecutionGateway:
                         status=TransactionStatus.FAILED_OR_UNKNOWN,
                         failure_reason=f"Write committed but audit persistence failed: {audit_err}",
                         failure_code="AUDIT_PERSISTENCE_FAILED",
+                        expected_worker_id=self._worker_id,
+                        expected_fencing_token=fencing_token,
                     )
                     log_security_event(
                         "EXECUTION_AUDIT_FAILED",
@@ -966,13 +969,21 @@ class ExecutionGateway:
                 output_payload=output_payload,
             )
 
-            self.store.update_status(action.action_id, identity.tenant_id, ActionStatus.SUCCEEDED)
-            self.tx_repo.record_execution_outcome_atomic(
+            committed_ok = self.tx_repo.record_execution_outcome_atomic(
                 transaction_id=transaction_id,
                 tenant_id=identity.tenant_id,
                 status=TransactionStatus.COMMITTED,
                 result_json=result.model_dump_json(),
+                expected_worker_id=self._worker_id,
+                expected_fencing_token=fencing_token,
             )
+            if not committed_ok:
+                raise ExecutionGatewayException(
+                    409,
+                    "LEASE_FENCED_OUT",
+                    f"Worker '{self._worker_id}' fencing token {fencing_token} was revoked before recording COMMITTED.",
+                )
+            self.store.update_status(action.action_id, identity.tenant_id, ActionStatus.SUCCEEDED)
             if effective_idempotency_key:
                 try:
                     self.tx_repo.save_idempotency_record(
@@ -1004,6 +1015,9 @@ class ExecutionGateway:
             return result
 
         except ExecutionGatewayException as gw_err:
+            # Never let a fenced-out worker overwrite coordination or action state
+            if gw_err.code == "LEASE_FENCED_OUT":
+                raise
             # Release EXECUTING state honestly unless already marked FAILED_OR_UNKNOWN.
             # If the operational DB write already committed and post-commit read-back failed,
             # transition to FAILED_OR_UNKNOWN (never FAILED) so reconciliation is mandatory.
@@ -1024,6 +1038,8 @@ class ExecutionGateway:
                     status=target_outcome,
                     failure_reason=gw_err.message,
                     failure_code=gw_err.code,
+                    expected_worker_id=self._worker_id,
+                    expected_fencing_token=fencing_token,
                 )
             if tx.action_id:
                 cur_act = self.store.get_by_id(tx.action_id, identity.tenant_id)
@@ -1032,14 +1048,16 @@ class ExecutionGateway:
             raise
         except Exception as exec_err:
             logger.error(f"Transaction execution error: {exec_err}", exc_info=True)
-            self.tx_repo.record_execution_outcome_atomic(
+            released = self.tx_repo.record_execution_outcome_atomic(
                 transaction_id=transaction_id,
                 tenant_id=identity.tenant_id,
                 status=TransactionStatus.FAILED,
                 failure_reason=str(exec_err),
                 failure_code="EXECUTION_FAILED",
+                expected_worker_id=self._worker_id,
+                expected_fencing_token=fencing_token,
             )
-            if tx.action_id:
+            if released and tx.action_id:
                 cur_act = self.store.get_by_id(tx.action_id, identity.tenant_id)
                 if cur_act and cur_act.status == ActionStatus.EXECUTING:
                     self.store.update_status(tx.action_id, identity.tenant_id, ActionStatus.FAILED)
@@ -1114,7 +1132,7 @@ class ExecutionGateway:
                 f"Transaction '{transaction_id}' is marked {cap_val} and cannot be automatically rolled back.",
             )
 
-        claimed, claim_reason, cur_status = self.tx_repo.claim_for_rollback_atomic(
+        claimed, claim_reason, cur_status, fencing_token = self.tx_repo.claim_for_rollback_atomic(
             transaction_id=transaction_id,
             tenant_id=identity.tenant_id,
             workspace_id=ws_id,
@@ -1134,7 +1152,10 @@ class ExecutionGateway:
         correlation_id = tx.correlation_id or tx.transaction_id
 
         try:
-            restored_rows, rb_outcome, failed_steps = self._execute_compensating_operations(tx, identity, dry_run=dry_run)
+            restored_rows, rb_outcome, failed_steps = self._execute_compensating_operations(
+                tx, identity, dry_run=dry_run,
+                fencing_context=(transaction_id, identity.tenant_id, self._worker_id, fencing_token, TransactionStatus.ROLLING_BACK.value),
+            )
             end_time = datetime.now(timezone.utc).isoformat()
 
             if rb_outcome == "FAILED":
@@ -1145,6 +1166,8 @@ class ExecutionGateway:
                     failure_reason=f"Rollback compensation failed: {failed_steps}",
                     failure_code="ROLLBACK_FAILED",
                     rollback_status="FAILED",
+                    expected_worker_id=self._worker_id,
+                    expected_fencing_token=fencing_token,
                 )
                 if tx.action_id:
                     try:
@@ -1211,6 +1234,8 @@ class ExecutionGateway:
                         failure_reason=f"Rollback executed ({rb_outcome}) but audit failed: {audit_err}",
                         failure_code="AUDIT_PERSISTENCE_FAILED",
                         rollback_status=rb_outcome,
+                        expected_worker_id=self._worker_id,
+                        expected_fencing_token=fencing_token,
                     )
                     raise ExecutionGatewayException(
                         500,
@@ -1218,14 +1243,22 @@ class ExecutionGateway:
                         "Rollback ran but durable audit persistence failed.",
                     )
 
-            self.tx_repo.record_execution_outcome_atomic(
+            recorded_ok = self.tx_repo.record_execution_outcome_atomic(
                 transaction_id=transaction_id,
                 tenant_id=identity.tenant_id,
                 status=final_tx_status,
                 rollback_status=rb_outcome,
                 failure_reason=None if not failed_steps else str(failed_steps),
                 failure_code=None if not failed_steps else "PARTIALLY_RECOVERED",
+                expected_worker_id=self._worker_id,
+                expected_fencing_token=fencing_token,
             )
+            if not recorded_ok:
+                raise ExecutionGatewayException(
+                    409,
+                    "LEASE_FENCED_OUT",
+                    f"Worker '{self._worker_id}' fencing token {fencing_token} was revoked before recording {final_tx_status.value}.",
+                )
             if tx.action_id and rb_outcome == "SUCCEEDED":
                 try:
                     self.store.update_status(tx.action_id, identity.tenant_id, ActionStatus.ROLLED_BACK)
@@ -1278,7 +1311,9 @@ class ExecutionGateway:
             )
             return result
 
-        except ExecutionGatewayException:
+        except ExecutionGatewayException as gw_err:
+            if gw_err.code == "LEASE_FENCED_OUT":
+                raise
             cur_tx = self.tx_repo.get_by_id(transaction_id, identity.tenant_id)
             if cur_tx and cur_tx.status == TransactionStatus.ROLLING_BACK:
                 self.tx_repo.record_execution_outcome_atomic(
@@ -1286,19 +1321,23 @@ class ExecutionGateway:
                     tenant_id=identity.tenant_id,
                     status=TransactionStatus.ROLLBACK_FAILED,
                     rollback_status="FAILED",
+                    expected_worker_id=self._worker_id,
+                    expected_fencing_token=fencing_token,
                 )
             raise
         except Exception as rb_err:
             logger.error(f"Rollback execution error: {rb_err}", exc_info=True)
-            self.tx_repo.record_execution_outcome_atomic(
+            released = self.tx_repo.record_execution_outcome_atomic(
                 transaction_id=transaction_id,
                 tenant_id=identity.tenant_id,
                 status=TransactionStatus.ROLLBACK_FAILED,
                 failure_reason=str(rb_err),
                 failure_code="ROLLBACK_FAILED",
                 rollback_status="FAILED",
+                expected_worker_id=self._worker_id,
+                expected_fencing_token=fencing_token,
             )
-            if tx.action_id:
+            if released and tx.action_id:
                 try:
                     self.store.update_status(tx.action_id, identity.tenant_id, ActionStatus.ROLLBACK_FAILED)
                 except Exception:
@@ -1327,6 +1366,160 @@ class ExecutionGateway:
                 )
         return plant_id or None
 
+    def _assert_unique_target_key(self, insp, table: str, predicate_cols: Tuple[str, ...]) -> None:
+        """Verifies the target table has a PRIMARY KEY or non-partial UNIQUE constraint/index
+        whose column set is a subset of `predicate_cols`, proving at most 1 row can match.
+        """
+        pred_set = {c for c in predicate_cols if c}
+        unique_sets: List[set] = []
+        try:
+            pk = insp.get_pk_constraint(table) or {}
+            pk_cols = [c for c in (pk.get("constrained_columns") or []) if c]
+            if pk_cols:
+                unique_sets.append(set(pk_cols))
+            for uc in (insp.get_unique_constraints(table) or []):
+                ucols = [c for c in (uc.get("column_names") or []) if c]
+                if ucols:
+                    unique_sets.append(set(ucols))
+            for idx in (insp.get_indexes(table) or []):
+                if idx.get("unique"):
+                    opts = idx.get("dialect_options") or {}
+                    if opts.get("sqlite_where") or opts.get("postgresql_where"):
+                        continue
+                    icols = [c for c in (idx.get("column_names") or []) if c]
+                    if icols:
+                        unique_sets.append(set(icols))
+        except Exception as insp_err:
+            raise ExecutionGatewayException(
+                424,
+                "NON_UNIQUE_TARGET_KEY",
+                f"Unable to verify key uniqueness for table '{table}': {type(insp_err).__name__}.",
+            )
+        if not any(u and u.issubset(pred_set) for u in unique_sets):
+            raise ExecutionGatewayException(
+                424,
+                "NON_UNIQUE_TARGET_KEY",
+                f"Target table '{table}' lacks a PRIMARY KEY or UNIQUE constraint covering predicate {sorted(pred_set)}.",
+            )
+
+    def _verify_single_row_readback(
+        self,
+        conn,
+        table: str,
+        pk_col: str,
+        pk_val: Any,
+        expected: Dict[str, Any],
+        use_plant: bool,
+        plant_id: Optional[str],
+        before_row: Optional[Dict[str, Any]] = None,
+        stage: str = "PRE_COMMIT",
+    ) -> None:
+        """Reads back up to 2 rows (fetchmany(2)) to prove exactly 1 matching row exists and matches expected values."""
+        sel_set = [pk_col]
+        if use_plant:
+            if not plant_id or str(plant_id).strip() in ("", "*"):
+                raise ExecutionGatewayException(
+                    400, "PLANT_SCOPE_REQUIRED", f"Explicit plant_id required for read-back on '{table}'."
+                )
+            sel_set.append("plant_id")
+        for k in expected.keys():
+            if k not in sel_set:
+                sel_set.append(k)
+        if isinstance(before_row, dict):
+            for k in before_row.keys():
+                if k not in sel_set and _SAFE_IDENT_RE.match(k):
+                    sel_set.append(k)
+        cols_sql = ", ".join(sel_set)
+        if use_plant and plant_id:
+            rows = conn.execute(
+                text(f"SELECT {cols_sql} FROM {table} WHERE {pk_col} = :pk AND plant_id = :plant_id"),
+                {"pk": pk_val, "plant_id": plant_id},
+            ).mappings().fetchmany(2)
+        else:
+            rows = conn.execute(
+                text(f"SELECT {cols_sql} FROM {table} WHERE {pk_col} = :pk"),
+                {"pk": pk_val},
+            ).mappings().fetchmany(2)
+        err_code = "POSTCONDITION_VERIFICATION_FAILED" if stage == "PRE_COMMIT" else "POST_COMMIT_VERIFICATION_FAILED"
+        if len(rows) == 0:
+            raise ExecutionGatewayException(
+                500, err_code, f"{stage} read-back failed: row '{pk_val}' not found in '{table}'."
+            )
+        if len(rows) > 1:
+            raise ExecutionGatewayException(
+                409, "AMBIGUOUS_TARGET_READBACK", f"{stage} read-back matched multiple rows for '{pk_val}' in '{table}'."
+            )
+        rb = rows[0]
+        if not _strict_eq(rb.get(pk_col), pk_val):
+            raise ExecutionGatewayException(500, err_code, f"{stage} read-back PK mismatch on '{table}.{pk_col}'.")
+        if use_plant and plant_id and not _strict_eq(rb.get("plant_id"), plant_id):
+            raise ExecutionGatewayException(
+                500, err_code, f"{stage} read-back plant_id mismatch: expected {plant_id!r}, observed {rb.get('plant_id')!r}."
+            )
+        for k, exp_v in expected.items():
+            if not _strict_eq(rb.get(k), exp_v):
+                raise ExecutionGatewayException(
+                    500,
+                    err_code,
+                    f"{stage} read-back mismatch on '{table}.{k}': expected {exp_v!r}, observed {rb.get(k)!r}.",
+                )
+        if isinstance(before_row, dict):
+            for k, orig_v in before_row.items():
+                if k not in expected and k != pk_col and (not use_plant or k != "plant_id"):
+                    if not _strict_eq(rb.get(k), orig_v):
+                        raise ExecutionGatewayException(
+                            500,
+                            err_code,
+                            f"{stage} unexpected drift on unchanged column '{table}.{k}': expected {orig_v!r}, observed {rb.get(k)!r}.",
+                        )
+
+    def _assert_operational_fence(
+        self,
+        conn,
+        tx_id: str,
+        worker_id: str,
+        fencing_token: int,
+        has_fence_table: bool,
+        require_fence: bool = False,
+    ) -> None:
+        """Enforces monotonic worker fencing inside the operational DB transaction itself."""
+        if not has_fence_table:
+            if require_fence:
+                raise ExecutionGatewayException(
+                    424,
+                    "FENCING_TABLE_MISSING",
+                    "Operational database lacks 'execution_fence_v3' table required for fenced production writes.",
+                )
+            logger.warning(
+                "Operational DB lacks 'execution_fence_v3' table (non-production); relying on coordination-DB fencing only."
+            )
+            return
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            text("""
+                INSERT INTO execution_fence_v3 (transaction_id, fencing_token, worker_id, updated_at)
+                VALUES (:tx_id, :tok, :wid, :ts)
+                ON CONFLICT(transaction_id) DO UPDATE SET
+                    fencing_token = excluded.fencing_token,
+                    worker_id = excluded.worker_id,
+                    updated_at = excluded.updated_at
+                WHERE execution_fence_v3.fencing_token < excluded.fencing_token
+                   OR (execution_fence_v3.fencing_token = excluded.fencing_token
+                       AND execution_fence_v3.worker_id = excluded.worker_id)
+            """),
+            {"tx_id": tx_id, "tok": int(fencing_token), "wid": worker_id, "ts": now_iso},
+        )
+        obs = conn.execute(
+            text("SELECT fencing_token, worker_id FROM execution_fence_v3 WHERE transaction_id = :tx_id"),
+            {"tx_id": tx_id},
+        ).fetchone()
+        if not obs or int(obs[0]) != int(fencing_token) or str(obs[1]) != str(worker_id):
+            raise ExecutionGatewayException(
+                409,
+                "LEASE_FENCED_OUT",
+                f"Worker '{worker_id}' fencing token {fencing_token} rejected by operational DB fence (observed {obs}).",
+            )
+
     def _execute_deterministic_adapter(
         self,
         action: Action,
@@ -1334,15 +1527,18 @@ class ExecutionGateway:
         dry_run: bool = False,
         persist_before_images_for_tx: Optional[Tuple[str, str]] = None,
         expiry_candidates: Optional[List[str]] = None,
+        fencing_context: Optional[Tuple[str, str, str, int, str]] = None,
     ) -> Tuple[int, Dict[str, Any], List[Dict[str, Any]], str]:
         """Executes parameterized writes with live precondition/invariant checks,
-        in-transaction expiry recheck, durable before-images, exact row counts,
-        and BOTH pre-commit and post-commit read-back verification.
+        unique-key enforcement, exact single-row UPDATE checks, in-transaction expiry
+        recheck, monotonic worker fencing, durable before-images, and BOTH pre-commit
+        and post-commit read-back verification.
 
         NOTE ON TWO-DB BOUNDARY:
         `transactions_v3` and the operational DB are separate databases (no XA/2PC).
-        Crash recovery relies on durable lease + before_images + per-step rollback checkpoints
-        + reconcile_stale_transaction().
+        When `execution_fence_v3` is present (mandatory in production), monotonic fencing
+        is enforced atomically inside the operational DB write transaction itself, blocking
+        paused/stale workers from committing late writes after lease reclamation.
         """
         if dry_run:
             return 0, {
@@ -1390,9 +1586,31 @@ class ExecutionGateway:
             insp = inspect(engine)
             existing_tables = set(insp.get_table_names())
 
+        has_fence_table = "execution_fence_v3" in existing_tables
+        if fencing_context and config_mod.IS_PRODUCTION and not has_fence_table:
+            raise ExecutionGatewayException(
+                424,
+                "FENCING_TABLE_MISSING",
+                "Operational database lacks 'execution_fence_v3' table required for fenced production writes.",
+            )
+
         target_cols = {c["name"] for c in insp.get_columns(target_table)}
         has_plant_col = "plant_id" in target_cols
         plant_id = self._require_plant_id(action, target_table, has_plant_col)
+
+        single_row_pk_map = {
+            ActionType.ADJUST_REORDER_POINT: ("sku", True),
+            ActionType.MOVE_INVENTORY: ("sku", True),
+            ActionType.RESCHEDULE_PRODUCTION: ("line_id", True),
+            ActionType.CHANGE_PRODUCTION_PLAN: ("plan_id", True),
+            ActionType.UPDATE_SUPPLIER_ORDER: ("order_id", False),
+            ActionType.ESCALATE_INCIDENT: ("incident_id", False),
+            ActionType.UPDATE_SLA_PRIORITY: ("sla_id", False),
+        }
+        if act_type in single_row_pk_map:
+            pk_name, plant_scoped_pred = single_row_pk_map[act_type]
+            pred_cols = (pk_name, "plant_id") if (plant_scoped_pred and has_plant_col) else (pk_name,)
+            self._assert_unique_target_key(insp, target_table, pred_cols)
 
         before_images: List[Dict[str, Any]] = []
         affected_rows = 0
@@ -1413,12 +1631,28 @@ class ExecutionGateway:
                 if now_dt > exp_dt:
                     raise ExecutionGatewayException(400, "TRANSACTION_EXPIRED", f"Transaction expired immediately before write ({raw_exp}).")
 
+        def _assert_coord_fence_now() -> None:
+            if not fencing_context:
+                return
+            f_tx_id, f_tid, f_wid, f_tok, f_status = fencing_context
+            ok, reason = self.tx_repo.verify_lease_fence_atomic(f_tx_id, f_tid, f_wid, f_tok, expected_status=f_status)
+            if not ok:
+                raise ExecutionGatewayException(409, "LEASE_FENCED_OUT", f"Worker lease revoked ({reason}).")
+
         def _persist_preimages():
             if persist_before_images_for_tx and before_images:
                 for img in before_images:
                     img.setdefault("rollback_state", "PENDING")
                 tx_id, tid = persist_before_images_for_tx
-                self.tx_repo.save_before_images_atomic(tx_id, tid, before_images)
+                if fencing_context:
+                    _, _, f_wid, f_tok, _ = fencing_context
+                    saved = self.tx_repo.save_before_images_atomic(
+                        tx_id, tid, before_images, expected_worker_id=f_wid, expected_fencing_token=f_tok
+                    )
+                    if not saved:
+                        raise ExecutionGatewayException(409, "LEASE_FENCED_OUT", "Lease revoked before persisting before-images.")
+                else:
+                    self.tx_repo.save_before_images_atomic(tx_id, tid, before_images)
 
         def _verify_readback(
             conn,
@@ -1430,58 +1664,7 @@ class ExecutionGateway:
             before_row: Optional[Dict[str, Any]] = None,
             stage: str = "PRE_COMMIT",
         ) -> None:
-            sel_set = [pk_col]
-            if use_plant:
-                if not plant_id or str(plant_id).strip() in ("", "*"):
-                    raise ExecutionGatewayException(
-                        400, "PLANT_SCOPE_REQUIRED", f"Explicit plant_id required for read-back on '{table}'."
-                    )
-                sel_set.append("plant_id")
-            for k in expected.keys():
-                if k not in sel_set:
-                    sel_set.append(k)
-            if isinstance(before_row, dict):
-                for k in before_row.keys():
-                    if k not in sel_set and _SAFE_IDENT_RE.match(k):
-                        sel_set.append(k)
-            cols_sql = ", ".join(sel_set)
-            if use_plant and plant_id:
-                rb = conn.execute(
-                    text(f"SELECT {cols_sql} FROM {table} WHERE {pk_col} = :pk AND plant_id = :plant_id"),
-                    {"pk": pk_val, "plant_id": plant_id},
-                ).mappings().fetchone()
-            else:
-                rb = conn.execute(
-                    text(f"SELECT {cols_sql} FROM {table} WHERE {pk_col} = :pk"),
-                    {"pk": pk_val},
-                ).mappings().fetchone()
-            err_code = "POSTCONDITION_VERIFICATION_FAILED" if stage == "PRE_COMMIT" else "POST_COMMIT_VERIFICATION_FAILED"
-            if not rb:
-                raise ExecutionGatewayException(
-                    500, err_code, f"{stage} read-back failed: row '{pk_val}' not found in '{table}'."
-                )
-            if not _strict_eq(rb.get(pk_col), pk_val):
-                raise ExecutionGatewayException(500, err_code, f"{stage} read-back PK mismatch on '{table}.{pk_col}'.")
-            if use_plant and plant_id and not _strict_eq(rb.get("plant_id"), plant_id):
-                raise ExecutionGatewayException(
-                    500, err_code, f"{stage} read-back plant_id mismatch: expected {plant_id!r}, observed {rb.get('plant_id')!r}."
-                )
-            for k, exp_v in expected.items():
-                if not _strict_eq(rb.get(k), exp_v):
-                    raise ExecutionGatewayException(
-                        500,
-                        err_code,
-                        f"{stage} read-back mismatch on '{table}.{k}': expected {exp_v!r}, observed {rb.get(k)!r}.",
-                    )
-            if isinstance(before_row, dict):
-                for k, orig_v in before_row.items():
-                    if k not in expected and k != pk_col and (not use_plant or k != "plant_id"):
-                        if not _strict_eq(rb.get(k), orig_v):
-                            raise ExecutionGatewayException(
-                                500,
-                                err_code,
-                                f"{stage} unexpected drift on unchanged column '{table}.{k}': expected {orig_v!r}, observed {rb.get(k)!r}.",
-                            )
+            self._verify_single_row_readback(conn, table, pk_col, pk_val, expected, use_plant, plant_id, before_row=before_row, stage=stage)
             readback_specs.append((table, pk_col, pk_val, expected, use_plant, before_row)) if stage == "PRE_COMMIT" else None
 
         def _check_invariant(expr: str, ctx: Dict[str, Any]) -> None:
@@ -1491,25 +1674,68 @@ class ExecutionGateway:
                     409, "INVARIANT_VIOLATED", f"Business invariant check failed ({expr}): {detail}"
                 )
 
+        def _select_unique_row(conn, sql_str: str, bind_params: Dict[str, Any], label: str) -> Dict[str, Any]:
+            rows = conn.execute(text(sql_str), bind_params).mappings().fetchmany(2)
+            if len(rows) == 0:
+                raise ExecutionGatewayException(404, "TARGET_NOT_FOUND", f"{label} not found.")
+            if len(rows) > 1:
+                raise ExecutionGatewayException(409, "AMBIGUOUS_TARGET_ROW", f"{label} matched multiple rows; refusing ambiguous write.")
+            return dict(rows[0])
+
+        def _assert_single_row_updated(rc: int, label: str) -> None:
+            if rc == 0:
+                raise ExecutionGatewayException(404, "TARGET_NOT_FOUND", f"Zero rows updated for {label}.")
+            if rc != 1:
+                raise ExecutionGatewayException(409, "AMBIGUOUS_TARGET_UPDATE", f"Expected exactly 1 row updated for {label}, got {rc}; rolling back.")
+
+        # Coordination-DB fence check right before entering operational DB transaction
+        _assert_coord_fence_now()
+
         with engine.begin() as conn:
+            # Operational-DB monotonic fence check (blocks paused stale workers atomically)
+            if fencing_context:
+                f_tx_id, _, f_wid, f_tok, _ = fencing_context
+                self._assert_operational_fence(conn, f_tx_id, f_wid, f_tok, has_fence_table, require_fence=config_mod.IS_PRODUCTION)
             # Re-check expiry inside operational DB transaction right before reading/writing
             _assert_not_expired_now()
-            # Cross-table live preconditions for equipment / lines
-            if act_type in (ActionType.SCHEDULE_MAINTENANCE, ActionType.CREATE_MAINTENANCE_WORK_ORDER) and "machines" in existing_tables:
+            # Mandatory cross-table live preconditions for equipment / lines (fail closed if table missing, row missing, unreadable, or ambiguous)
+            if act_type in (ActionType.SCHEDULE_MAINTENANCE, ActionType.CREATE_MAINTENANCE_WORK_ORDER):
+                if "machines" not in existing_tables:
+                    raise ExecutionGatewayException(
+                        409, "PRECONDITION_FAILED", "Authoritative 'machines' table is missing; cannot verify live machine state."
+                    )
                 m_id = params.get("machine_id", action.target.resource_id)
-                mrow = conn.execute(text("SELECT status FROM machines WHERE machine_id = :m_id"), {"m_id": m_id}).mappings().fetchone()
-                if not mrow or not mrow.get("status"):
-                    raise ExecutionGatewayException(409, "PRECONDITION_FAILED", f"Live machine state unknown for '{m_id}'.")
-                if str(mrow["status"]).upper() == "DECOMMISSIONED":
+                try:
+                    mrows = conn.execute(text("SELECT status FROM machines WHERE machine_id = :m_id"), {"m_id": m_id}).mappings().fetchmany(2)
+                except Exception as q_err:
+                    raise ExecutionGatewayException(
+                        409, "PRECONDITION_FAILED", f"Unable to read live machine state for '{m_id}': {type(q_err).__name__}."
+                    )
+                if len(mrows) != 1 or not mrows[0].get("status") or not str(mrows[0]["status"]).strip():
+                    raise ExecutionGatewayException(
+                        409, "PRECONDITION_FAILED", f"Live machine state missing or ambiguous for '{m_id}' (matched {len(mrows)} rows)."
+                    )
+                if str(mrows[0]["status"]).upper() == "DECOMMISSIONED":
                     raise ExecutionGatewayException(409, "PRECONDITION_FAILED", f"Machine '{m_id}' is DECOMMISSIONED.")
 
-            if act_type in (ActionType.RESCHEDULE_PRODUCTION, ActionType.CHANGE_PRODUCTION_PLAN) and "production_lines" in existing_tables:
+            if act_type in (ActionType.RESCHEDULE_PRODUCTION, ActionType.CHANGE_PRODUCTION_PLAN):
+                if "production_lines" not in existing_tables:
+                    raise ExecutionGatewayException(
+                        409, "PRECONDITION_FAILED", "Authoritative 'production_lines' table is missing; cannot verify live line state."
+                    )
                 l_id = params.get("line_id", action.target.resource_id)
-                lrow = conn.execute(text("SELECT status FROM production_lines WHERE line_id = :l_id"), {"l_id": l_id}).mappings().fetchone()
-                if not lrow or not lrow.get("status"):
-                    raise ExecutionGatewayException(409, "PRECONDITION_FAILED", f"Live production line state unknown for '{l_id}'.")
-                if str(lrow["status"]).upper() != "ACTIVE":
-                    raise ExecutionGatewayException(409, "PRECONDITION_FAILED", f"Production line '{l_id}' is '{lrow['status']}', not ACTIVE.")
+                try:
+                    lrows = conn.execute(text("SELECT status FROM production_lines WHERE line_id = :l_id"), {"l_id": l_id}).mappings().fetchmany(2)
+                except Exception as q_err:
+                    raise ExecutionGatewayException(
+                        409, "PRECONDITION_FAILED", f"Unable to read live production line state for '{l_id}': {type(q_err).__name__}."
+                    )
+                if len(lrows) != 1 or not lrows[0].get("status") or not str(lrows[0]["status"]).strip():
+                    raise ExecutionGatewayException(
+                        409, "PRECONDITION_FAILED", f"Live production line state missing or ambiguous for '{l_id}' (matched {len(lrows)} rows)."
+                    )
+                if str(lrows[0]["status"]).upper() != "ACTIVE":
+                    raise ExecutionGatewayException(409, "PRECONDITION_FAILED", f"Production line '{l_id}' is '{lrows[0]['status']}', not ACTIVE.")
 
             if act_type == ActionType.ADJUST_REORDER_POINT:
                 sku = params.get("sku", action.target.resource_id)
@@ -1518,16 +1744,9 @@ class ExecutionGateway:
                     raise ExecutionGatewayException(400, "INVALID_PARAMETERS", "Numeric 'new_reorder_point' is required.")
                 _check_invariant("reorder_point >= 0", {"reorder_point": new_rp})
                 if has_plant_col:
-                    row = conn.execute(
-                        text("SELECT * FROM inventory WHERE sku = :sku AND plant_id = :plant_id"),
-                        {"sku": sku, "plant_id": plant_id},
-                    ).mappings().fetchone()
+                    row = _select_unique_row(conn, "SELECT * FROM inventory WHERE sku = :sku AND plant_id = :plant_id", {"sku": sku, "plant_id": plant_id}, f"Inventory SKU '{sku}' in plant '{plant_id}'")
                 else:
-                    row = conn.execute(text("SELECT * FROM inventory WHERE sku = :sku"), {"sku": sku}).mappings().fetchone()
-                if not row:
-                    raise ExecutionGatewayException(
-                        404, "TARGET_NOT_FOUND", f"Inventory SKU '{sku}' not found in plant '{plant_id}'."
-                    )
+                    row = _select_unique_row(conn, "SELECT * FROM inventory WHERE sku = :sku", {"sku": sku}, f"Inventory SKU '{sku}'")
                 if "quantity" in row and row["quantity"] is not None:
                     _check_invariant("quantity >= 0", {"quantity": row["quantity"]})
                 before_images.append({
@@ -1546,8 +1765,7 @@ class ExecutionGateway:
                 else:
                     res = conn.execute(text("UPDATE inventory SET reorder_point = :rp WHERE sku = :sku"), {"rp": new_rp, "sku": sku})
                 affected_rows = int(res.rowcount)
-                if affected_rows == 0:
-                    raise ExecutionGatewayException(404, "TARGET_NOT_FOUND", f"Zero rows updated for SKU '{sku}' in plant '{plant_id}'.")
+                _assert_single_row_updated(affected_rows, f"SKU '{sku}' in plant '{plant_id}'")
                 _verify_readback(conn, "inventory", "sku", sku, {"reorder_point": new_rp}, has_plant_col, before_row=dict(row))
                 output_payload = {"sku": sku, "plant_id": plant_id, "updated_reorder_point": new_rp}
 
@@ -1555,16 +1773,9 @@ class ExecutionGateway:
                 sku = params.get("sku", action.target.resource_id)
                 target_loc = params.get("target_location", "Aisle-B")
                 if has_plant_col:
-                    row = conn.execute(
-                        text("SELECT * FROM inventory WHERE sku = :sku AND plant_id = :plant_id"),
-                        {"sku": sku, "plant_id": plant_id},
-                    ).mappings().fetchone()
+                    row = _select_unique_row(conn, "SELECT * FROM inventory WHERE sku = :sku AND plant_id = :plant_id", {"sku": sku, "plant_id": plant_id}, f"Inventory SKU '{sku}' in plant '{plant_id}'")
                 else:
-                    row = conn.execute(text("SELECT * FROM inventory WHERE sku = :sku"), {"sku": sku}).mappings().fetchone()
-                if not row:
-                    raise ExecutionGatewayException(
-                        404, "TARGET_NOT_FOUND", f"Inventory SKU '{sku}' not found in plant '{plant_id}'."
-                    )
+                    row = _select_unique_row(conn, "SELECT * FROM inventory WHERE sku = :sku", {"sku": sku}, f"Inventory SKU '{sku}'")
                 if "quantity" in row and row["quantity"] is not None:
                     _check_invariant("quantity >= 0", {"quantity": row["quantity"]})
                 before_images.append({
@@ -1583,8 +1794,7 @@ class ExecutionGateway:
                 else:
                     res = conn.execute(text("UPDATE inventory SET location = :loc WHERE sku = :sku"), {"loc": target_loc, "sku": sku})
                 affected_rows = int(res.rowcount)
-                if affected_rows == 0:
-                    raise ExecutionGatewayException(404, "TARGET_NOT_FOUND", f"Zero rows updated for SKU '{sku}'.")
+                _assert_single_row_updated(affected_rows, f"SKU '{sku}'")
                 _verify_readback(conn, "inventory", "sku", sku, {"location": target_loc}, has_plant_col, before_row=dict(row))
                 output_payload = {"sku": sku, "plant_id": plant_id, "new_location": target_loc}
 
@@ -1658,14 +1868,9 @@ class ExecutionGateway:
                 shift_hours = params.get("shift_hours", 8)
                 _check_invariant("shift_hours > 0 and shift_hours <= 24", {"shift_hours": shift_hours})
                 if has_plant_col:
-                    row = conn.execute(
-                        text("SELECT * FROM production_schedules WHERE line_id = :line_id AND plant_id = :plant_id"),
-                        {"line_id": line_id, "plant_id": plant_id},
-                    ).mappings().fetchone()
+                    row = _select_unique_row(conn, "SELECT * FROM production_schedules WHERE line_id = :line_id AND plant_id = :plant_id", {"line_id": line_id, "plant_id": plant_id}, f"Production schedule '{line_id}'")
                 else:
-                    row = conn.execute(text("SELECT * FROM production_schedules WHERE line_id = :line_id"), {"line_id": line_id}).mappings().fetchone()
-                if not row:
-                    raise ExecutionGatewayException(404, "TARGET_NOT_FOUND", f"Production schedule '{line_id}' not found.")
+                    row = _select_unique_row(conn, "SELECT * FROM production_schedules WHERE line_id = :line_id", {"line_id": line_id}, f"Production schedule '{line_id}'")
                 before_images.append({
                     "table": "production_schedules", "pk_column": "line_id", "pk_value": line_id,
                     "plant_id": plant_id, "has_plant_col": has_plant_col,
@@ -1684,8 +1889,7 @@ class ExecutionGateway:
                         {"hours": shift_hours, "line_id": line_id},
                     )
                 affected_rows = int(res.rowcount)
-                if affected_rows == 0:
-                    raise ExecutionGatewayException(404, "TARGET_NOT_FOUND", f"Zero rows updated for production schedule '{line_id}'.")
+                _assert_single_row_updated(affected_rows, f"production schedule '{line_id}'")
                 _verify_readback(conn, "production_schedules", "line_id", line_id, {"shift_hours": shift_hours}, has_plant_col, before_row=dict(row))
                 output_payload = {"line_id": line_id, "adjusted_shift_hours": shift_hours}
 
@@ -1694,14 +1898,9 @@ class ExecutionGateway:
                 target_units = params.get("target_units", 1000)
                 _check_invariant("target_units >= 0", {"target_units": target_units})
                 if has_plant_col:
-                    row = conn.execute(
-                        text("SELECT * FROM production_plans WHERE plan_id = :plan_id AND plant_id = :plant_id"),
-                        {"plan_id": plan_id, "plant_id": plant_id},
-                    ).mappings().fetchone()
+                    row = _select_unique_row(conn, "SELECT * FROM production_plans WHERE plan_id = :plan_id AND plant_id = :plant_id", {"plan_id": plan_id, "plant_id": plant_id}, f"Production plan '{plan_id}'")
                 else:
-                    row = conn.execute(text("SELECT * FROM production_plans WHERE plan_id = :plan_id"), {"plan_id": plan_id}).mappings().fetchone()
-                if not row:
-                    raise ExecutionGatewayException(404, "TARGET_NOT_FOUND", f"Production plan '{plan_id}' not found.")
+                    row = _select_unique_row(conn, "SELECT * FROM production_plans WHERE plan_id = :plan_id", {"plan_id": plan_id}, f"Production plan '{plan_id}'")
                 before_images.append({
                     "table": "production_plans", "pk_column": "plan_id", "pk_value": plan_id,
                     "plant_id": plant_id, "has_plant_col": has_plant_col,
@@ -1720,17 +1919,14 @@ class ExecutionGateway:
                         {"units": target_units, "plan_id": plan_id},
                     )
                 affected_rows = int(res.rowcount)
-                if affected_rows == 0:
-                    raise ExecutionGatewayException(404, "TARGET_NOT_FOUND", f"Zero rows updated for production plan '{plan_id}'.")
+                _assert_single_row_updated(affected_rows, f"production plan '{plan_id}'")
                 _verify_readback(conn, "production_plans", "plan_id", plan_id, {"target_units": target_units}, has_plant_col, before_row=dict(row))
                 output_payload = {"plan_id": plan_id, "target_units": target_units}
 
             elif act_type == ActionType.UPDATE_SUPPLIER_ORDER:
                 order_id = params.get("order_id", action.target.resource_id)
                 delivery_date = params.get("new_delivery_date", datetime.now(timezone.utc).isoformat())
-                row = conn.execute(text("SELECT * FROM supplier_orders WHERE order_id = :order_id"), {"order_id": order_id}).mappings().fetchone()
-                if not row:
-                    raise ExecutionGatewayException(404, "TARGET_NOT_FOUND", f"Supplier order '{order_id}' not found.")
+                row = _select_unique_row(conn, "SELECT * FROM supplier_orders WHERE order_id = :order_id", {"order_id": order_id}, f"Supplier order '{order_id}'")
                 before_images.append({
                     "table": "supplier_orders", "pk_column": "order_id", "pk_value": order_id,
                     "plant_id": None, "has_plant_col": False,
@@ -1743,17 +1939,14 @@ class ExecutionGateway:
                     {"dt": delivery_date, "order_id": order_id},
                 )
                 affected_rows = int(res.rowcount)
-                if affected_rows == 0:
-                    raise ExecutionGatewayException(404, "TARGET_NOT_FOUND", f"Zero rows updated for supplier order '{order_id}'.")
+                _assert_single_row_updated(affected_rows, f"supplier order '{order_id}'")
                 _verify_readback(conn, "supplier_orders", "order_id", order_id, {"delivery_date": delivery_date}, False, before_row=dict(row))
                 output_payload = {"order_id": order_id, "delivery_date": delivery_date}
 
             elif act_type == ActionType.ESCALATE_INCIDENT:
                 inc_id = params.get("incident_id", action.target.resource_id)
                 level = params.get("escalation_level", "LEVEL_2")
-                row = conn.execute(text("SELECT * FROM incidents WHERE incident_id = :inc_id"), {"inc_id": inc_id}).mappings().fetchone()
-                if not row:
-                    raise ExecutionGatewayException(404, "TARGET_NOT_FOUND", f"Incident '{inc_id}' not found.")
+                row = _select_unique_row(conn, "SELECT * FROM incidents WHERE incident_id = :inc_id", {"inc_id": inc_id}, f"Incident '{inc_id}'")
                 before_images.append({
                     "table": "incidents", "pk_column": "incident_id", "pk_value": inc_id,
                     "plant_id": None, "has_plant_col": False,
@@ -1766,8 +1959,7 @@ class ExecutionGateway:
                     {"lvl": level, "inc_id": inc_id},
                 )
                 affected_rows = int(res.rowcount)
-                if affected_rows == 0:
-                    raise ExecutionGatewayException(404, "TARGET_NOT_FOUND", f"Zero rows updated for incident '{inc_id}'.")
+                _assert_single_row_updated(affected_rows, f"incident '{inc_id}'")
                 _verify_readback(conn, "incidents", "incident_id", inc_id, {"escalation_level": level}, False, before_row=dict(row))
                 output_payload = {"incident_id": inc_id, "escalation_level": level}
 
@@ -1789,9 +1981,7 @@ class ExecutionGateway:
             elif act_type == ActionType.UPDATE_SLA_PRIORITY:
                 sla_id = params.get("sla_id", action.target.resource_id)
                 prio = params.get("new_priority", "P1")
-                row = conn.execute(text("SELECT * FROM slas WHERE sla_id = :sla_id"), {"sla_id": sla_id}).mappings().fetchone()
-                if not row:
-                    raise ExecutionGatewayException(404, "TARGET_NOT_FOUND", f"SLA '{sla_id}' not found.")
+                row = _select_unique_row(conn, "SELECT * FROM slas WHERE sla_id = :sla_id", {"sla_id": sla_id}, f"SLA '{sla_id}'")
                 before_images.append({
                     "table": "slas", "pk_column": "sla_id", "pk_value": sla_id,
                     "plant_id": None, "has_plant_col": False,
@@ -1804,13 +1994,13 @@ class ExecutionGateway:
                     {"prio": prio, "sla_id": sla_id},
                 )
                 affected_rows = int(res.rowcount)
-                if affected_rows == 0:
-                    raise ExecutionGatewayException(404, "TARGET_NOT_FOUND", f"Zero rows updated for SLA '{sla_id}'.")
+                _assert_single_row_updated(affected_rows, f"SLA '{sla_id}'")
                 _verify_readback(conn, "slas", "sla_id", sla_id, {"priority": prio}, False, before_row=dict(row))
                 output_payload = {"sla_id": sla_id, "priority": prio}
 
-            # Final expiry check right before commit (rolls back DB write if TTL crossed mid-flight)
+            # Final expiry & coordination-DB fence check right before commit
             _assert_not_expired_now()
+            _assert_coord_fence_now()
 
         # Post-commit read-back verification (proves write survived commit)
         with engine.connect() as post_conn:
@@ -1900,22 +2090,39 @@ class ExecutionGateway:
                     priority TEXT DEFAULT 'P2'
                 )
             """))
+            conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS execution_fence_v3 (
+                    transaction_id TEXT PRIMARY KEY,
+                    fencing_token INTEGER NOT NULL,
+                    worker_id TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """))
 
     def _execute_compensating_operations(
         self,
         tx: Transaction,
         identity: Identity,
         dry_run: bool = False,
+        fencing_context: Optional[Tuple[str, str, str, int, str]] = None,
     ) -> Tuple[int, str, List[Dict[str, Any]]]:
-        """Executes REAL compensating SQL from durably persisted before-images with read-back verification.
-
-        Never fabricates success when before-images are missing or DB rows cannot be restored.
+        """Executes REAL compensating SQL from durably persisted before-images with read-back verification
+        and monotonic worker fencing. Never fabricates success when before-images are missing or DB rows
+        cannot be restored.
         """
         if dry_run:
             return 0, "SUCCEEDED", []
 
         ws_id = tx.workspace_id or identity.workspace_id
         engine, _ = self._resolve_rw_engine(identity.tenant_id, ws_id, identity.session_id)
+        insp = inspect(engine)
+        has_fence_table = "execution_fence_v3" in set(insp.get_table_names())
+        if fencing_context and config_mod.IS_PRODUCTION and not has_fence_table:
+            raise ExecutionGatewayException(
+                424,
+                "FENCING_TABLE_MISSING",
+                "Operational database lacks 'execution_fence_v3' table required for fenced production rollbacks.",
+            )
 
         before_images = tx.before_images or []
         if not before_images:
@@ -1924,6 +2131,21 @@ class ExecutionGateway:
                 "ROLLBACK_PREIMAGE_MISSING",
                 f"Cannot roll back transaction '{tx.transaction_id}': no durable before-images were captured.",
             )
+
+        def _checkpoint_step(step_idx: int, state: str, restored_at: Optional[str] = None, err: Optional[str] = None) -> None:
+            if fencing_context:
+                _, _, f_wid, f_tok, _ = fencing_context
+                ok = self.tx_repo.update_before_image_step_state_atomic(
+                    tx.transaction_id, tx.tenant_id, step_idx, state,
+                    restored_at=restored_at, error=err,
+                    expected_worker_id=f_wid, expected_fencing_token=f_tok,
+                )
+                if not ok:
+                    raise ExecutionGatewayException(409, "LEASE_FENCED_OUT", f"Worker lease revoked before checkpointing step {step_idx}.")
+            else:
+                self.tx_repo.update_before_image_step_state_atomic(
+                    tx.transaction_id, tx.tenant_id, step_idx, state, restored_at=restored_at, error=err
+                )
 
         restored_rows = 0
         failed_steps: List[Dict[str, Any]] = []
@@ -1948,29 +2170,33 @@ class ExecutionGateway:
             ):
                 err_msg = "INVALID_PREIMAGE_METADATA"
                 failed_steps.append({"step": orig_idx, "table": table, "error": err_msg})
-                self.tx_repo.update_before_image_step_state_atomic(
-                    tx.transaction_id, tx.tenant_id, orig_idx, "FAILED", error=err_msg
-                )
+                _checkpoint_step(orig_idx, "FAILED", err=err_msg)
                 continue
 
             if op == "DELETE":
                 err_msg = "DELETE_COMPENSATION_UNSUPPORTED"
                 failed_steps.append({"step": orig_idx, "table": table, "pk": pk_val, "error": err_msg})
-                self.tx_repo.update_before_image_step_state_atomic(
-                    tx.transaction_id, tx.tenant_id, orig_idx, "FAILED", error=err_msg
-                )
+                _checkpoint_step(orig_idx, "FAILED", err=err_msg)
                 continue
 
             if op not in ("UPDATE", "INSERT"):
                 err_msg = f"UNSUPPORTED_COMPENSATION_OP: {op}"
                 failed_steps.append({"step": orig_idx, "table": table, "pk": pk_val, "error": err_msg})
-                self.tx_repo.update_before_image_step_state_atomic(
-                    tx.transaction_id, tx.tenant_id, orig_idx, "FAILED", error=err_msg
-                )
+                _checkpoint_step(orig_idx, "FAILED", err=err_msg)
                 continue
 
             try:
+                if fencing_context:
+                    f_tx_id, f_tid, f_wid, f_tok, f_status = fencing_context
+                    ok, reason = self.tx_repo.verify_lease_fence_atomic(f_tx_id, f_tid, f_wid, f_tok, expected_status=f_status)
+                    if not ok:
+                        raise ExecutionGatewayException(409, "LEASE_FENCED_OUT", f"Rollback worker lease revoked ({reason}).")
+
                 with engine.begin() as conn:
+                    if fencing_context:
+                        f_tx_id, _, f_wid, f_tok, _ = fencing_context
+                        self._assert_operational_fence(conn, f_tx_id, f_wid, f_tok, has_fence_table, require_fence=config_mod.IS_PRODUCTION)
+
                     where_sql = f"{pk_col} = :pk"
                     base_bind: Dict[str, Any] = {"pk": pk_val}
                     if has_plant_col:
@@ -1985,10 +2211,9 @@ class ExecutionGateway:
                             raise ValueError("No restorable columns in before_row.")
                         sel_cols = ", ".join(update_cols)
 
-                        # Idempotent crash-resume check: if already RESTORED_VERIFIED, confirm live DB still matches before_row
                         if prior_state == "RESTORED_VERIFIED":
-                            rb_prev = conn.execute(text(f"SELECT {sel_cols} FROM {table} WHERE {where_sql}"), base_bind).mappings().fetchone()
-                            if rb_prev and all(_strict_eq(rb_prev.get(c), before_row[c]) for c in update_cols):
+                            prev_rows = conn.execute(text(f"SELECT {sel_cols} FROM {table} WHERE {where_sql}"), base_bind).mappings().fetchmany(2)
+                            if len(prev_rows) == 1 and all(_strict_eq(prev_rows[0].get(c), before_row[c]) for c in update_cols):
                                 restored_rows += 1
                                 continue
 
@@ -1998,45 +2223,45 @@ class ExecutionGateway:
                         res = conn.execute(text(f"UPDATE {table} SET {set_clause} WHERE {where_sql}"), bind)
                         if int(res.rowcount) != 1:
                             raise RuntimeError(f"Expected 1 row restored, got {res.rowcount}.")
-                        rb = conn.execute(text(f"SELECT {sel_cols} FROM {table} WHERE {where_sql}"), base_bind).mappings().fetchone()
-                        if not rb:
-                            raise RuntimeError("Read-back row disappeared after compensation.")
+                        rb_rows = conn.execute(text(f"SELECT {sel_cols} FROM {table} WHERE {where_sql}"), base_bind).mappings().fetchmany(2)
+                        if len(rb_rows) != 1:
+                            raise RuntimeError(f"Read-back expected 1 row after compensation, got {len(rb_rows)}.")
+                        rb = rb_rows[0]
                         for c in update_cols:
                             if not _strict_eq(rb.get(c), before_row[c]):
                                 raise RuntimeError(f"Read-back mismatch on '{c}': expected {before_row[c]!r}, got {rb.get(c)!r}.")
                         restored_rows += 1
 
                     elif op == "INSERT":
-                        # Idempotent crash-resume check: if already absent on retry, verify absence and count restored
-                        existing_row = conn.execute(text(f"SELECT 1 FROM {table} WHERE {where_sql}"), base_bind).fetchone()
-                        if existing_row is None and prior_state == "RESTORED_VERIFIED":
+                        existing_rows = conn.execute(text(f"SELECT 1 FROM {table} WHERE {where_sql}"), base_bind).fetchmany(2)
+                        if len(existing_rows) == 0 and prior_state == "RESTORED_VERIFIED":
                             restored_rows += 1
                             continue
-                        if existing_row is None and prior_state != "RESTORED_VERIFIED":
-                            # Confirm absence during crash retry only when row was genuinely already removed
+                        if len(existing_rows) == 0 and prior_state != "RESTORED_VERIFIED":
                             raise RuntimeError("Inserted row not found for compensating DELETE (prior state not checkpointed).")
+                        if len(existing_rows) > 1:
+                            raise RuntimeError(f"Ambiguous INSERT compensation matched {len(existing_rows)} rows.")
                         res = conn.execute(text(f"DELETE FROM {table} WHERE {where_sql}"), base_bind)
                         if int(res.rowcount) != 1:
                             raise RuntimeError(f"Expected 1 inserted row removed, got {res.rowcount}.")
-                        rb = conn.execute(text(f"SELECT 1 FROM {table} WHERE {where_sql}"), base_bind).fetchone()
-                        if rb is not None:
+                        rb = conn.execute(text(f"SELECT 1 FROM {table} WHERE {where_sql}"), base_bind).fetchmany(2)
+                        if len(rb) != 0:
                             raise RuntimeError("Inserted row still present after compensating DELETE.")
                         restored_rows += 1
 
-                # Durable per-step recovery checkpoint immediately after commit + read-back
-                self.tx_repo.update_before_image_step_state_atomic(
-                    tx.transaction_id,
-                    tx.tenant_id,
-                    orig_idx,
-                    "RESTORED_VERIFIED",
-                    restored_at=datetime.now(timezone.utc).isoformat(),
-                )
+                _checkpoint_step(orig_idx, "RESTORED_VERIFIED", restored_at=datetime.now(timezone.utc).isoformat())
+            except ExecutionGatewayException as gw_err:
+                if gw_err.code == "LEASE_FENCED_OUT":
+                    raise
+                failed_steps.append({"step": orig_idx, "table": table, "pk": pk_val, "error": gw_err.message})
+                _checkpoint_step(orig_idx, "FAILED", err=gw_err.message)
             except Exception as step_err:
                 failed_steps.append({"step": orig_idx, "table": table, "pk": pk_val, "error": str(step_err)})
                 try:
-                    self.tx_repo.update_before_image_step_state_atomic(
-                        tx.transaction_id, tx.tenant_id, orig_idx, "FAILED", error=str(step_err)
-                    )
+                    _checkpoint_step(orig_idx, "FAILED", err=str(step_err))
+                except ExecutionGatewayException as fence_err:
+                    if fence_err.code == "LEASE_FENCED_OUT":
+                        raise
                 except Exception:
                     pass
 
@@ -2047,7 +2272,7 @@ class ExecutionGateway:
         return 0, "FAILED", failed_steps
 
     # =========================================================================
-    # CRASH RECOVERY / STALE-LEASE RECONCILIATION
+    # CRASH RECOVERY / STALE-LEASE RECONCILIATION (TWO-PHASE FENCED)
     # =========================================================================
 
     def reconcile_stale_transaction(
@@ -2058,8 +2283,11 @@ class ExecutionGateway:
     ) -> Dict[str, Any]:
         """Reconciles a transaction stuck in EXECUTING or ROLLING_BACK after a worker crash.
 
-        Inspects live operational DB state against durable before_images (expected_after vs before_row)
-        and reclaims the stale lease into an honest terminal or recoverable status.
+        Phase 1: Atomically bumps `fencing_token` in `transactions_v3` and acquires reconciler lease.
+        Phase 2: Advances `execution_fence_v3` in the operational DB (when present; mandatory in prod)
+                 to serialize against and permanently fence out any paused stale worker.
+        Phase 3: Inspects live operational DB state (fetchmany(2)) against before_images.
+        Phase 4: Transitions `transactions_v3` under the reconciler's fencing token.
         """
         if not identity or not identity.user_id:
             raise ExecutionGatewayException(401, "UNAUTHENTICATED", "Authentication identity required.")
@@ -2091,19 +2319,43 @@ class ExecutionGateway:
         if tx.status not in (TransactionStatus.EXECUTING, TransactionStatus.ROLLING_BACK):
             return {"transaction_id": transaction_id, "status": tx.status.value, "action": "NO_OP"}
 
+        # Phase 1: Atomically verify staleness, bump monotonic fencing_token, and hold reconciler lease
+        ok, reason, prior_status, rec_token = self.tx_repo.begin_stale_lease_reconciliation_atomic(
+            transaction_id, identity.tenant_id, ws_id, stale_after_seconds, self._worker_id
+        )
+        if not ok:
+            raise ExecutionGatewayException(409, reason, f"Cannot reconcile transaction: {reason}.")
+
         before_images = tx.before_images or []
+        try:
+            engine, _ = self._resolve_rw_engine(identity.tenant_id, ws_id, identity.session_id)
+            has_fence_table = "execution_fence_v3" in set(inspect(engine).get_table_names())
+            # Phase 2: Advance operational DB fence BEFORE inspecting state or returning early on empty preimages
+            with engine.begin() as fence_conn:
+                self._assert_operational_fence(
+                    fence_conn, transaction_id, self._worker_id, rec_token,
+                    has_fence_table, require_fence=config_mod.IS_PRODUCTION,
+                )
+        except ExecutionGatewayException as rec_err:
+            self.tx_repo.record_execution_outcome_atomic(
+                transaction_id, identity.tenant_id, TransactionStatus.FAILED_OR_UNKNOWN,
+                failure_reason=f"Reconciliation could not establish operational fence: {rec_err.message}",
+                failure_code=rec_err.code,
+                expected_worker_id=self._worker_id,
+                expected_fencing_token=rec_token,
+            )
+            raise
+
         if not before_images:
-            ok, reason, new_status = self.tx_repo.reclaim_stale_lease_atomic(
-                transaction_id, identity.tenant_id, ws_id, stale_after_seconds,
-                TransactionStatus.FAILED_OR_UNKNOWN,
+            self.tx_repo.record_execution_outcome_atomic(
+                transaction_id, identity.tenant_id, TransactionStatus.FAILED_OR_UNKNOWN,
                 failure_reason="Stale lease reclaimed with no before-images; manual reconciliation required.",
                 failure_code="CRASH_NO_PREIMAGE",
+                expected_worker_id=self._worker_id,
+                expected_fencing_token=rec_token,
             )
-            if not ok:
-                raise ExecutionGatewayException(409, reason, f"Cannot reconcile transaction: {reason}.")
-            return {"transaction_id": transaction_id, "status": new_status, "action": "RECLAIMED_FAILED_OR_UNKNOWN"}
+            return {"transaction_id": transaction_id, "status": TransactionStatus.FAILED_OR_UNKNOWN.value, "action": "RECLAIMED_FAILED_OR_UNKNOWN", "fencing_token": rec_token}
 
-        engine, _ = self._resolve_rw_engine(identity.tenant_id, ws_id, identity.session_id)
         all_match_before = True
         any_match_after = False
         indeterminate = False
@@ -2132,7 +2384,12 @@ class ExecutionGateway:
                 if has_plant_col:
                     where_sql += " AND plant_id = :plant_id"
                     bind["plant_id"] = plant_id
-                row = conn.execute(text(f"SELECT * FROM {table} WHERE {where_sql}"), bind).mappings().fetchone()
+                rows = conn.execute(text(f"SELECT * FROM {table} WHERE {where_sql}"), bind).mappings().fetchmany(2)
+                if len(rows) > 1:
+                    indeterminate = True
+                    all_match_before = False
+                    continue
+                row = rows[0] if rows else None
                 if op == "INSERT":
                     if row is None:
                         continue
@@ -2156,23 +2413,24 @@ class ExecutionGateway:
                     indeterminate = True
                     all_match_before = False
 
-        if tx.status == TransactionStatus.ROLLING_BACK and all_match_before and not indeterminate:
+        if prior_status == TransactionStatus.ROLLING_BACK.value and all_match_before and not indeterminate:
             target_status, rb_stat, code = TransactionStatus.ROLLED_BACK, "SUCCEEDED", "CRASH_RECONCILED_ROLLED_BACK"
         elif any_match_after and not indeterminate:
             target_status, rb_stat, code = TransactionStatus.ROLLBACK_PENDING, "PENDING_RECOVERY", "CRASH_WRITE_CONFIRMED"
         else:
             target_status, rb_stat, code = TransactionStatus.FAILED_OR_UNKNOWN, "FAILED", "CRASH_INDETERMINATE"
 
-        ok, reason, new_status = self.tx_repo.reclaim_stale_lease_atomic(
-            transaction_id, identity.tenant_id, ws_id, stale_after_seconds,
-            target_status,
-            failure_reason=f"Reconciled stale {tx.status.value} lease: {code}",
+        recorded = self.tx_repo.record_execution_outcome_atomic(
+            transaction_id, identity.tenant_id, target_status,
+            failure_reason=f"Reconciled stale {prior_status} lease: {code}",
             failure_code=code,
             rollback_status=rb_stat,
+            expected_worker_id=self._worker_id,
+            expected_fencing_token=rec_token,
         )
-        if not ok:
-            raise ExecutionGatewayException(409, reason, f"Cannot reconcile transaction: {reason}.")
-        return {"transaction_id": transaction_id, "status": new_status, "reconciliation_code": code}
+        if not recorded:
+            raise ExecutionGatewayException(409, "LEASE_FENCED_OUT", "Reconciler lease was superseded during reconciliation.")
+        return {"transaction_id": transaction_id, "status": target_status.value, "reconciliation_code": code, "fencing_token": rec_token}
 
 
 # Global singleton instance

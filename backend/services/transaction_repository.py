@@ -106,6 +106,8 @@ class TransactionRepository(abc.ABC):
         transaction_id: str,
         tenant_id: str,
         before_images: List[Dict[str, Any]],
+        expected_worker_id: Optional[str] = None,
+        expected_fencing_token: Optional[int] = None,
     ) -> bool:
         """Durably persists captured before-images for verified rollback."""
         raise NotImplementedError
@@ -118,8 +120,33 @@ class TransactionRepository(abc.ABC):
         rollback_state: str,
         restored_at: Optional[str] = None,
         error: Optional[str] = None,
+        expected_worker_id: Optional[str] = None,
+        expected_fencing_token: Optional[int] = None,
     ) -> bool:
         """Durably checkpoints per-step rollback progress inside before_images_json."""
+        raise NotImplementedError
+
+    def verify_lease_fence_atomic(
+        self,
+        transaction_id: str,
+        tenant_id: str,
+        worker_id: str,
+        fencing_token: int,
+        expected_status: Optional[str] = None,
+    ) -> tuple:
+        """Verifies worker still holds the authoritative monotonic fencing token."""
+        raise NotImplementedError
+
+    def begin_stale_lease_reconciliation_atomic(
+        self,
+        transaction_id: str,
+        tenant_id: str,
+        workspace_id: str,
+        stale_after_seconds: int,
+        reconciler_id: str,
+        now_utc: Optional[datetime] = None,
+    ) -> tuple:
+        """Atomically verifies lease staleness, bumps fencing_token, and claims reconciler lease."""
         raise NotImplementedError
 
     def reclaim_stale_lease_atomic(
@@ -160,6 +187,8 @@ class TransactionRepository(abc.ABC):
         failure_reason: Optional[str] = None,
         failure_code: Optional[str] = None,
         rollback_status: Optional[str] = None,
+        expected_worker_id: Optional[str] = None,
+        expected_fencing_token: Optional[int] = None,
     ) -> bool:
         """Atomically persists final outcome and releases execution lease."""
         raise NotImplementedError
@@ -252,7 +281,8 @@ class SQLiteTransactionRepository(TransactionRepository):
                         execution_result_json TEXT,
                         rollback_status TEXT DEFAULT 'NOT_INITIATED',
                         lease_owner TEXT,
-                        lease_acquired_at TEXT
+                        lease_acquired_at TEXT,
+                        fencing_token INTEGER NOT NULL DEFAULT 0
                     );
                 """)
                 # Backward-compatible migration for existing SQLite files
@@ -270,6 +300,7 @@ class SQLiteTransactionRepository(TransactionRepository):
                     ("rollback_status", "TEXT DEFAULT 'NOT_INITIATED'"),
                     ("lease_owner", "TEXT"),
                     ("lease_acquired_at", "TEXT"),
+                    ("fencing_token", "INTEGER NOT NULL DEFAULT 0"),
                 ]
                 for col, col_def in migrations:
                     if col not in existing_cols:
@@ -528,22 +559,22 @@ class SQLiteTransactionRepository(TransactionRepository):
                 conn.execute("BEGIN IMMEDIATE")
                 in_tx = True
                 row = conn.execute(
-                    "SELECT status, expires_at, workspace_id, plan_json, action_id, plant_id, data_mode FROM transactions_v3 WHERE transaction_id = ? AND tenant_id = ?;",
+                    "SELECT status, expires_at, workspace_id, plan_json, action_id, plant_id, data_mode, fencing_token FROM transactions_v3 WHERE transaction_id = ? AND tenant_id = ?;",
                     (transaction_id, tenant_id),
                 ).fetchone()
                 if not row:
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    return False, "NOT_FOUND", None
-                cur_status, exp_raw, row_ws, plan_json_raw, row_action_id, row_plant_id, row_data_mode = row
+                    return False, "NOT_FOUND", None, None
+                cur_status, exp_raw, row_ws, plan_json_raw, row_action_id, row_plant_id, row_data_mode, cur_tok = row
                 if workspace_id and row_ws != workspace_id:
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    return False, "WORKSPACE_MISMATCH", cur_status
+                    return False, "WORKSPACE_MISMATCH", cur_status, None
                 if cur_status not in allowed_vals:
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    return False, "INVALID_STATUS", cur_status
+                    return False, "INVALID_STATUS", cur_status, None
                 # Enforce envelope-vs-plan consistency and check BOTH expiry fields atomically
                 exp_candidates = []
                 if exp_raw:
@@ -553,7 +584,7 @@ class SQLiteTransactionRepository(TransactionRepository):
                 except Exception:
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    return False, "INVALID_PLAN_JSON", cur_status
+                    return False, "INVALID_PLAN_JSON", cur_status, None
                 if plan_obj:
                     if (
                         plan_obj.get("tenant_id") != tenant_id
@@ -569,7 +600,7 @@ class SQLiteTransactionRepository(TransactionRepository):
                         )
                         conn.execute("COMMIT")
                         in_tx = False
-                        return False, "ENVELOPE_PLAN_MISMATCH", TransactionStatus.FAILED.value
+                        return False, "ENVELOPE_PLAN_MISMATCH", TransactionStatus.FAILED.value, None
                     plan_exp = plan_obj.get("expires_at")
                     if plan_exp and plan_exp != exp_raw:
                         exp_candidates.append(plan_exp)
@@ -585,7 +616,7 @@ class SQLiteTransactionRepository(TransactionRepository):
                         )
                         conn.execute("COMMIT")
                         in_tx = False
-                        return False, "INVALID_EXPIRATION", TransactionStatus.FAILED.value
+                        return False, "INVALID_EXPIRATION", TransactionStatus.FAILED.value, None
                     if now_dt > exp_dt:
                         conn.execute(
                             "UPDATE transactions_v3 SET status = ?, failure_reason = ?, failure_code = ?, updated_at = ? WHERE transaction_id = ? AND tenant_id = ?;",
@@ -593,23 +624,24 @@ class SQLiteTransactionRepository(TransactionRepository):
                         )
                         conn.execute("COMMIT")
                         in_tx = False
-                        return False, "EXPIRED", TransactionStatus.EXPIRED.value
+                        return False, "EXPIRED", TransactionStatus.EXPIRED.value, None
 
+                new_tok = int(cur_tok or 0) + 1
                 res = conn.execute(
                     """
                     UPDATE transactions_v3
-                    SET status = ?, lease_owner = ?, lease_acquired_at = ?, updated_at = ?
-                    WHERE transaction_id = ? AND tenant_id = ? AND status = ?;
+                    SET status = ?, lease_owner = ?, lease_acquired_at = ?, fencing_token = ?, updated_at = ?
+                    WHERE transaction_id = ? AND tenant_id = ? AND status = ? AND COALESCE(fencing_token, 0) = ?;
                     """,
-                    (TransactionStatus.EXECUTING.value, worker_id, now_iso, now_iso, transaction_id, tenant_id, cur_status),
+                    (TransactionStatus.EXECUTING.value, worker_id, now_iso, new_tok, now_iso, transaction_id, tenant_id, cur_status, int(cur_tok or 0)),
                 )
                 if res.rowcount != 1:
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    return False, "RACE_CONFLICT", cur_status
+                    return False, "RACE_CONFLICT", cur_status, None
                 conn.execute("COMMIT")
                 in_tx = False
-                return True, "CLAIMED", TransactionStatus.EXECUTING.value
+                return True, "CLAIMED", TransactionStatus.EXECUTING.value, new_tok
             except Exception:
                 if in_tx:
                     try:
@@ -645,37 +677,38 @@ class SQLiteTransactionRepository(TransactionRepository):
                 conn.execute("BEGIN IMMEDIATE")
                 in_tx = True
                 row = conn.execute(
-                    "SELECT status, workspace_id FROM transactions_v3 WHERE transaction_id = ? AND tenant_id = ?;",
+                    "SELECT status, workspace_id, fencing_token FROM transactions_v3 WHERE transaction_id = ? AND tenant_id = ?;",
                     (transaction_id, tenant_id),
                 ).fetchone()
                 if not row:
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    return False, "NOT_FOUND", None
-                cur_status, row_ws = row
+                    return False, "NOT_FOUND", None, None
+                cur_status, row_ws, cur_tok = row
                 if workspace_id and row_ws != workspace_id:
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    return False, "WORKSPACE_MISMATCH", cur_status
+                    return False, "WORKSPACE_MISMATCH", cur_status, None
                 if cur_status not in allowed_vals:
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    return False, "INVALID_STATUS", cur_status
+                    return False, "INVALID_STATUS", cur_status, None
+                new_tok = int(cur_tok or 0) + 1
                 res = conn.execute(
                     """
                     UPDATE transactions_v3
-                    SET status = ?, lease_owner = ?, lease_acquired_at = ?, updated_at = ?
-                    WHERE transaction_id = ? AND tenant_id = ? AND status = ?;
+                    SET status = ?, lease_owner = ?, lease_acquired_at = ?, fencing_token = ?, updated_at = ?
+                    WHERE transaction_id = ? AND tenant_id = ? AND status = ? AND COALESCE(fencing_token, 0) = ?;
                     """,
-                    (TransactionStatus.ROLLING_BACK.value, worker_id, now_iso, now_iso, transaction_id, tenant_id, cur_status),
+                    (TransactionStatus.ROLLING_BACK.value, worker_id, now_iso, new_tok, now_iso, transaction_id, tenant_id, cur_status, int(cur_tok or 0)),
                 )
                 if res.rowcount != 1:
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    return False, "RACE_CONFLICT", cur_status
+                    return False, "RACE_CONFLICT", cur_status, None
                 conn.execute("COMMIT")
                 in_tx = False
-                return True, "CLAIMED", TransactionStatus.ROLLING_BACK.value
+                return True, "CLAIMED", TransactionStatus.ROLLING_BACK.value, new_tok
             except Exception:
                 if in_tx:
                     try:
@@ -692,6 +725,8 @@ class SQLiteTransactionRepository(TransactionRepository):
         transaction_id: str,
         tenant_id: str,
         before_images: List[Dict[str, Any]],
+        expected_worker_id: Optional[str] = None,
+        expected_fencing_token: Optional[int] = None,
     ) -> bool:
         with self._lock:
             conn = self._get_tx_connection()
@@ -700,10 +735,28 @@ class SQLiteTransactionRepository(TransactionRepository):
                 now_iso = datetime.now(timezone.utc).isoformat()
                 conn.execute("BEGIN IMMEDIATE")
                 in_tx = True
-                res = conn.execute(
-                    "UPDATE transactions_v3 SET before_images_json = ?, updated_at = ? WHERE transaction_id = ? AND tenant_id = ?;",
-                    (json.dumps(before_images or [], default=str), now_iso, transaction_id, tenant_id),
-                )
+                if expected_fencing_token is not None:
+                    res = conn.execute(
+                        """
+                        UPDATE transactions_v3
+                        SET before_images_json = ?, updated_at = ?
+                        WHERE transaction_id = ? AND tenant_id = ?
+                          AND lease_owner = ? AND COALESCE(fencing_token, 0) = ?;
+                        """,
+                        (
+                            json.dumps(before_images or [], default=str),
+                            now_iso,
+                            transaction_id,
+                            tenant_id,
+                            expected_worker_id,
+                            int(expected_fencing_token),
+                        ),
+                    )
+                else:
+                    res = conn.execute(
+                        "UPDATE transactions_v3 SET before_images_json = ?, updated_at = ? WHERE transaction_id = ? AND tenant_id = ?;",
+                        (json.dumps(before_images or [], default=str), now_iso, transaction_id, tenant_id),
+                    )
                 conn.execute("COMMIT")
                 in_tx = False
                 return res.rowcount == 1
@@ -849,6 +902,8 @@ class SQLiteTransactionRepository(TransactionRepository):
         rollback_state: str,
         restored_at: Optional[str] = None,
         error: Optional[str] = None,
+        expected_worker_id: Optional[str] = None,
+        expected_fencing_token: Optional[int] = None,
     ) -> bool:
         with self._lock:
             conn = self._get_tx_connection()
@@ -858,14 +913,21 @@ class SQLiteTransactionRepository(TransactionRepository):
                 conn.execute("BEGIN IMMEDIATE")
                 in_tx = True
                 row = conn.execute(
-                    "SELECT before_images_json FROM transactions_v3 WHERE transaction_id = ? AND tenant_id = ?;",
+                    "SELECT before_images_json, lease_owner, fencing_token FROM transactions_v3 WHERE transaction_id = ? AND tenant_id = ?;",
                     (transaction_id, tenant_id),
                 ).fetchone()
                 if not row:
                     conn.execute("ROLLBACK")
                     in_tx = False
                     return False
-                images = json.loads(row[0]) if row[0] else []
+                raw_imgs, lease_owner, cur_tok = row
+                if expected_fencing_token is not None and (
+                    lease_owner != expected_worker_id or int(cur_tok or 0) != int(expected_fencing_token)
+                ):
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False
+                images = json.loads(raw_imgs) if raw_imgs else []
                 if not isinstance(images, list) or step_index < 0 or step_index >= len(images):
                     conn.execute("ROLLBACK")
                     in_tx = False
@@ -875,13 +937,145 @@ class SQLiteTransactionRepository(TransactionRepository):
                     images[step_index]["restored_at"] = restored_at
                 if error is not None:
                     images[step_index]["rollback_error"] = error
-                conn.execute(
-                    "UPDATE transactions_v3 SET before_images_json = ?, updated_at = ? WHERE transaction_id = ? AND tenant_id = ?;",
-                    (json.dumps(images, default=str), now_iso, transaction_id, tenant_id),
-                )
+                if expected_fencing_token is not None:
+                    res = conn.execute(
+                        """
+                        UPDATE transactions_v3 SET before_images_json = ?, updated_at = ?
+                        WHERE transaction_id = ? AND tenant_id = ?
+                          AND lease_owner = ? AND COALESCE(fencing_token, 0) = ?;
+                        """,
+                        (json.dumps(images, default=str), now_iso, transaction_id, tenant_id, expected_worker_id, int(expected_fencing_token)),
+                    )
+                else:
+                    res = conn.execute(
+                        "UPDATE transactions_v3 SET before_images_json = ?, updated_at = ? WHERE transaction_id = ? AND tenant_id = ?;",
+                        (json.dumps(images, default=str), now_iso, transaction_id, tenant_id),
+                    )
+                if res.rowcount != 1:
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False
                 conn.execute("COMMIT")
                 in_tx = False
                 return True
+            except Exception:
+                if in_tx:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                raise
+            finally:
+                if not self._is_memory:
+                    conn.close()
+
+    def verify_lease_fence_atomic(
+        self,
+        transaction_id: str,
+        tenant_id: str,
+        worker_id: str,
+        fencing_token: int,
+        expected_status: Optional[str] = None,
+    ) -> tuple:
+        with self._lock:
+            conn = self._get_tx_connection()
+            in_tx = False
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                in_tx = True
+                row = conn.execute(
+                    "SELECT status, lease_owner, fencing_token FROM transactions_v3 WHERE transaction_id = ? AND tenant_id = ?;",
+                    (transaction_id, tenant_id),
+                ).fetchone()
+                conn.execute("COMMIT")
+                in_tx = False
+                if not row:
+                    return False, "NOT_FOUND"
+                cur_status, lease_owner, cur_tok = row
+                if lease_owner != worker_id or int(cur_tok or 0) != int(fencing_token):
+                    return False, "LEASE_FENCED_OUT"
+                if expected_status and cur_status != expected_status:
+                    return False, "LEASE_FENCED_OUT"
+                return True, "OK"
+            except Exception:
+                if in_tx:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                raise
+            finally:
+                if not self._is_memory:
+                    conn.close()
+
+    def begin_stale_lease_reconciliation_atomic(
+        self,
+        transaction_id: str,
+        tenant_id: str,
+        workspace_id: str,
+        stale_after_seconds: int,
+        reconciler_id: str,
+        now_utc: Optional[datetime] = None,
+    ) -> tuple:
+        now_dt = now_utc or datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        with self._lock:
+            conn = self._get_tx_connection()
+            in_tx = False
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                in_tx = True
+                row = conn.execute(
+                    "SELECT status, workspace_id, lease_acquired_at, updated_at, fencing_token FROM transactions_v3 WHERE transaction_id = ? AND tenant_id = ?;",
+                    (transaction_id, tenant_id),
+                ).fetchone()
+                if not row:
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False, "NOT_FOUND", None, None
+                cur_status, row_ws, lease_ts, updated_ts, cur_tok = row
+                if workspace_id and row_ws != workspace_id:
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False, "WORKSPACE_MISMATCH", cur_status, None
+                if cur_status not in (TransactionStatus.EXECUTING.value, TransactionStatus.ROLLING_BACK.value):
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False, "NOT_STUCK", cur_status, None
+                ref_ts = lease_ts or updated_ts
+                if not ref_ts:
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False, "INVALID_LEASE_TIMESTAMP", cur_status, None
+                try:
+                    ref_dt = datetime.fromisoformat(str(ref_ts).replace("Z", "+00:00"))
+                    if ref_dt.tzinfo is None:
+                        ref_dt = ref_dt.replace(tzinfo=timezone.utc)
+                except (ValueError, TypeError):
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False, "INVALID_LEASE_TIMESTAMP", cur_status, None
+                age_s = (now_dt - ref_dt).total_seconds()
+                if age_s < stale_after_seconds:
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False, "LEASE_STILL_ACTIVE", cur_status, None
+                new_tok = int(cur_tok or 0) + 1
+                res = conn.execute(
+                    """
+                    UPDATE transactions_v3
+                    SET fencing_token = ?, lease_owner = ?, lease_acquired_at = ?, updated_at = ?
+                    WHERE transaction_id = ? AND tenant_id = ? AND status = ? AND COALESCE(fencing_token, 0) = ?;
+                    """,
+                    (new_tok, reconciler_id, now_iso, now_iso, transaction_id, tenant_id, cur_status, int(cur_tok or 0)),
+                )
+                if res.rowcount != 1:
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False, "RACE_CONFLICT", cur_status, None
+                conn.execute("COMMIT")
+                in_tx = False
+                return True, "RECONCILING", cur_status, new_tok
             except Exception:
                 if in_tx:
                     try:
@@ -914,27 +1108,27 @@ class SQLiteTransactionRepository(TransactionRepository):
                 conn.execute("BEGIN IMMEDIATE")
                 in_tx = True
                 row = conn.execute(
-                    "SELECT status, workspace_id, lease_acquired_at, updated_at FROM transactions_v3 WHERE transaction_id = ? AND tenant_id = ?;",
+                    "SELECT status, workspace_id, lease_acquired_at, updated_at, fencing_token FROM transactions_v3 WHERE transaction_id = ? AND tenant_id = ?;",
                     (transaction_id, tenant_id),
                 ).fetchone()
                 if not row:
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    return False, "NOT_FOUND", None
-                cur_status, row_ws, lease_ts, updated_ts = row
+                    return False, "NOT_FOUND", None, None
+                cur_status, row_ws, lease_ts, updated_ts, cur_tok = row
                 if workspace_id and row_ws != workspace_id:
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    return False, "WORKSPACE_MISMATCH", cur_status
+                    return False, "WORKSPACE_MISMATCH", cur_status, None
                 if cur_status not in (TransactionStatus.EXECUTING.value, TransactionStatus.ROLLING_BACK.value):
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    return False, "NOT_STUCK", cur_status
+                    return False, "NOT_STUCK", cur_status, None
                 ref_ts = lease_ts or updated_ts
                 if not ref_ts:
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    return False, "INVALID_LEASE_TIMESTAMP", cur_status
+                    return False, "INVALID_LEASE_TIMESTAMP", cur_status, None
                 try:
                     ref_dt = datetime.fromisoformat(str(ref_ts).replace("Z", "+00:00"))
                     if ref_dt.tzinfo is None:
@@ -942,34 +1136,41 @@ class SQLiteTransactionRepository(TransactionRepository):
                 except (ValueError, TypeError):
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    return False, "INVALID_LEASE_TIMESTAMP", cur_status
+                    return False, "INVALID_LEASE_TIMESTAMP", cur_status, None
                 age_s = (now_dt - ref_dt).total_seconds()
                 if age_s < stale_after_seconds:
                     conn.execute("ROLLBACK")
                     in_tx = False
-                    return False, "LEASE_STILL_ACTIVE", cur_status
-                conn.execute(
+                    return False, "LEASE_STILL_ACTIVE", cur_status, None
+                new_tok = int(cur_tok or 0) + 1
+                res = conn.execute(
                     """
                     UPDATE transactions_v3
                     SET status = ?, failure_reason = ?, failure_code = ?,
                         rollback_status = COALESCE(?, rollback_status),
-                        lease_owner = NULL, lease_acquired_at = NULL, updated_at = ?
-                    WHERE transaction_id = ? AND tenant_id = ? AND status = ?;
+                        fencing_token = ?, lease_owner = NULL, lease_acquired_at = NULL, updated_at = ?
+                    WHERE transaction_id = ? AND tenant_id = ? AND status = ? AND COALESCE(fencing_token, 0) = ?;
                     """,
                     (
                         target_status.value if hasattr(target_status, "value") else str(target_status),
                         failure_reason,
                         failure_code,
                         rollback_status,
+                        new_tok,
                         now_iso,
                         transaction_id,
                         tenant_id,
                         cur_status,
+                        int(cur_tok or 0),
                     ),
                 )
+                if res.rowcount != 1:
+                    conn.execute("ROLLBACK")
+                    in_tx = False
+                    return False, "RACE_CONFLICT", cur_status, None
                 conn.execute("COMMIT")
                 in_tx = False
-                return True, "RECLAIMED", target_status.value if hasattr(target_status, "value") else str(target_status)
+                return True, "RECLAIMED", target_status.value if hasattr(target_status, "value") else str(target_status), new_tok
             except Exception:
                 if in_tx:
                     try:
@@ -990,6 +1191,8 @@ class SQLiteTransactionRepository(TransactionRepository):
         failure_reason: Optional[str] = None,
         failure_code: Optional[str] = None,
         rollback_status: Optional[str] = None,
+        expected_worker_id: Optional[str] = None,
+        expected_fencing_token: Optional[int] = None,
     ) -> bool:
         with self._lock:
             conn = self._get_tx_connection()
@@ -998,26 +1201,51 @@ class SQLiteTransactionRepository(TransactionRepository):
                 now_iso = datetime.now(timezone.utc).isoformat()
                 conn.execute("BEGIN IMMEDIATE")
                 in_tx = True
-                res = conn.execute(
-                    """
-                    UPDATE transactions_v3
-                    SET status = ?, execution_result_json = COALESCE(?, execution_result_json),
-                        failure_reason = ?, failure_code = ?,
-                        rollback_status = COALESCE(?, rollback_status),
-                        lease_owner = NULL, lease_acquired_at = NULL, updated_at = ?
-                    WHERE transaction_id = ? AND tenant_id = ?;
-                    """,
-                    (
-                        status.value if hasattr(status, "value") else str(status),
-                        result_json,
-                        failure_reason,
-                        failure_code,
-                        rollback_status,
-                        now_iso,
-                        transaction_id,
-                        tenant_id,
-                    ),
-                )
+                if expected_fencing_token is not None:
+                    res = conn.execute(
+                        """
+                        UPDATE transactions_v3
+                        SET status = ?, execution_result_json = COALESCE(?, execution_result_json),
+                            failure_reason = ?, failure_code = ?,
+                            rollback_status = COALESCE(?, rollback_status),
+                            lease_owner = NULL, lease_acquired_at = NULL, updated_at = ?
+                        WHERE transaction_id = ? AND tenant_id = ?
+                          AND lease_owner = ? AND COALESCE(fencing_token, 0) = ?;
+                        """,
+                        (
+                            status.value if hasattr(status, "value") else str(status),
+                            result_json,
+                            failure_reason,
+                            failure_code,
+                            rollback_status,
+                            now_iso,
+                            transaction_id,
+                            tenant_id,
+                            expected_worker_id,
+                            int(expected_fencing_token),
+                        ),
+                    )
+                else:
+                    res = conn.execute(
+                        """
+                        UPDATE transactions_v3
+                        SET status = ?, execution_result_json = COALESCE(?, execution_result_json),
+                            failure_reason = ?, failure_code = ?,
+                            rollback_status = COALESCE(?, rollback_status),
+                            lease_owner = NULL, lease_acquired_at = NULL, updated_at = ?
+                        WHERE transaction_id = ? AND tenant_id = ?;
+                        """,
+                        (
+                            status.value if hasattr(status, "value") else str(status),
+                            result_json,
+                            failure_reason,
+                            failure_code,
+                            rollback_status,
+                            now_iso,
+                            transaction_id,
+                            tenant_id,
+                        ),
+                    )
                 conn.execute("COMMIT")
                 in_tx = False
                 return res.rowcount == 1

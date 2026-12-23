@@ -128,6 +128,15 @@ class TestIndustrialExecutionSafety(unittest.TestCase):
             conn.execute("CREATE TABLE slas (sla_id TEXT PRIMARY KEY, priority TEXT)")
             conn.execute("CREATE TABLE orders (order_id TEXT PRIMARY KEY, sku TEXT NOT NULL, quantity INT NOT NULL, status TEXT, plant_id TEXT NOT NULL)")
             conn.execute("CREATE TABLE maintenance_schedules (schedule_id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, scheduled_date TEXT NOT NULL, status TEXT)")
+            conn.execute("CREATE TABLE work_orders (work_order_id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, description TEXT, status TEXT)")
+            conn.execute("""
+                CREATE TABLE execution_fence_v3 (
+                    transaction_id TEXT PRIMARY KEY,
+                    fencing_token INTEGER NOT NULL,
+                    worker_id TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
             conn.commit()
 
         self.act_store = ActionStore(db_path=self.act_db)
@@ -657,7 +666,7 @@ class TestIndustrialExecutionSafety(unittest.TestCase):
             pobj["expires_at"] = past_exp
             conn.execute("UPDATE transactions_v3 SET plan_json = ? WHERE transaction_id = ?", (_json.dumps(pobj), tx_f.transaction_id))
             conn.commit()
-        claimed, reason, _ = self.tx_repo.claim_for_execution_atomic(
+        claimed, reason, _, _ = self.tx_repo.claim_for_execution_atomic(
             tx_f.transaction_id, "tenant_a", "ws_a", [TransactionStatus.READY], "worker_test"
         )
         self.assertFalse(claimed)
@@ -674,7 +683,7 @@ class TestIndustrialExecutionSafety(unittest.TestCase):
             pobj["expires_at"] = past_exp
             conn.execute("UPDATE transactions_v3 SET expires_at = ?, plan_json = ? WHERE transaction_id = ?", (past_exp, _json.dumps(pobj), tx_g.transaction_id))
             conn.commit()
-        claimed_g, reason_g, status_g = self.tx_repo.claim_for_execution_atomic(
+        claimed_g, reason_g, status_g, _ = self.tx_repo.claim_for_execution_atomic(
             tx_g.transaction_id, "tenant_a", "ws_a", [TransactionStatus.READY], "worker_test"
         )
         self.assertFalse(claimed_g)
@@ -721,7 +730,7 @@ class TestIndustrialExecutionSafety(unittest.TestCase):
         act = self._make_action(params={"sku": "SKU-1", "new_reorder_point": 77})
         tx, _ = self.tx_svc.plan_transaction(act.action_id, self.op_id)
         self.tx_repo.update_status(tx.transaction_id, "tenant_a", TransactionStatus.READY)
-        claimed, _, _ = self.tx_repo.claim_for_execution_atomic(
+        claimed, _, _, _ = self.tx_repo.claim_for_execution_atomic(
             tx.transaction_id, "tenant_a", "ws_a", [TransactionStatus.READY], "worker_crashed"
         )
         self.assertTrue(claimed)
@@ -946,6 +955,464 @@ class TestIndustrialExecutionSafety(unittest.TestCase):
                 mock_sim.assert_not_called()
 
         asyncio.run(_run_lifespan())
+
+    # 23. MISSING / UNREADABLE / AMBIGUOUS MACHINE & LINE PRECONDITION TABLES FAIL CLOSED
+    def test_23_missing_unreadable_and_ambiguous_machine_and_line_tables_fail_closed(self):
+        self._connect_rw()
+
+        # Positive paths succeed when authoritative tables exist and report healthy unique state
+        with sqlite3.connect(self.op_db) as conn:
+            conn.execute("INSERT INTO production_plans VALUES ('PLAN-OK', 'plant_mumbai', 500)")
+            conn.commit()
+        act_m_ok = self._make_action(
+            act_type=ActionType.SCHEDULE_MAINTENANCE, res_type=ResourceType.MACHINE,
+            res_id="M-OK", params={"machine_id": "M-OK"},
+        )
+        self.assertEqual(self.gw.execute_action(act_m_ok.action_id, self.pm_id).affected_rows, 1)
+        act_l_ok = self._make_action(
+            act_type=ActionType.RESCHEDULE_PRODUCTION, res_type=ResourceType.PRODUCTION_LINE,
+            res_id="L-ON", params={"line_id": "L-ON", "shift_hours": 10},
+        )
+        self.assertEqual(self.gw.execute_action(act_l_ok.action_id, self.pm_id).affected_rows, 1)
+
+        # (a) Missing machines row -> PRECONDITION_FAILED, 0 rows added
+        with sqlite3.connect(self.op_db) as conn:
+            sched_before = conn.execute("SELECT COUNT(*) FROM maintenance_schedules").fetchone()[0]
+        act_m_missing_row = self._make_action(
+            act_type=ActionType.SCHEDULE_MAINTENANCE, res_type=ResourceType.MACHINE,
+            res_id="M-NONE", params={"machine_id": "M-NONE"},
+        )
+        with self.assertRaises(ExecutionGatewayException) as ctx_mr:
+            self.gw.execute_action(act_m_missing_row.action_id, self.pm_id)
+        self.assertEqual(ctx_mr.exception.code, "PRECONDITION_FAILED")
+
+        # (b) Duplicate machine rows -> ambiguous state fails closed
+        with sqlite3.connect(self.op_db) as conn:
+            conn.execute("DROP TABLE machines")
+            conn.execute("CREATE TABLE machines (machine_id TEXT, status TEXT)")
+            conn.execute("INSERT INTO machines VALUES ('M-DUP', 'OPERATIONAL'), ('M-DUP', 'OPERATIONAL')")
+            conn.commit()
+        act_m_dup = self._make_action(
+            act_type=ActionType.CREATE_MAINTENANCE_WORK_ORDER, res_type=ResourceType.MACHINE,
+            res_id="M-DUP", params={"machine_id": "M-DUP"},
+        )
+        with self.assertRaises(ExecutionGatewayException) as ctx_md:
+            self.gw.execute_action(act_m_dup.action_id, self.pm_id)
+        self.assertEqual(ctx_md.exception.code, "PRECONDITION_FAILED")
+
+        # (c) Unreadable machines table (missing status column) -> fails closed
+        with sqlite3.connect(self.op_db) as conn:
+            conn.execute("DROP TABLE machines")
+            conn.execute("CREATE TABLE machines (machine_id TEXT)")
+            conn.execute("INSERT INTO machines VALUES ('M-OK')")
+            conn.commit()
+        act_m_bad = self._make_action(
+            act_type=ActionType.SCHEDULE_MAINTENANCE, res_type=ResourceType.MACHINE,
+            res_id="M-OK", params={"machine_id": "M-OK"},
+        )
+        with self.assertRaises(ExecutionGatewayException) as ctx_mb:
+            self.gw.execute_action(act_m_bad.action_id, self.pm_id)
+        self.assertEqual(ctx_mb.exception.code, "PRECONDITION_FAILED")
+
+        # (d) Missing machines table entirely -> MUST NOT bypass precondition check!
+        with sqlite3.connect(self.op_db) as conn:
+            conn.execute("DROP TABLE machines")
+            conn.commit()
+        for atype in (ActionType.SCHEDULE_MAINTENANCE, ActionType.CREATE_MAINTENANCE_WORK_ORDER):
+            act_mt = self._make_action(
+                act_type=atype, res_type=ResourceType.MACHINE,
+                res_id="M-OK", params={"machine_id": "M-OK"},
+            )
+            with self.assertRaises(ExecutionGatewayException) as ctx_mt:
+                self.gw.execute_action(act_mt.action_id, self.pm_id)
+            self.assertEqual(ctx_mt.exception.code, "PRECONDITION_FAILED")
+        with sqlite3.connect(self.op_db) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM maintenance_schedules").fetchone()[0], sched_before)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM work_orders").fetchone()[0], 0)
+
+        # (e) Missing, unreadable, null-status, and duplicate production_lines table -> all fail closed
+        with sqlite3.connect(self.op_db) as conn:
+            conn.execute("DROP TABLE production_lines")
+            conn.execute("CREATE TABLE production_lines (line_id TEXT, status TEXT)")
+            conn.execute("INSERT INTO production_lines VALUES ('L-DUP', 'ACTIVE'), ('L-DUP', 'ACTIVE'), ('L-NULL', NULL)")
+            conn.commit()
+        for lid, ptype, rtype, params in (
+            ("L-NONE", ActionType.RESCHEDULE_PRODUCTION, ResourceType.PRODUCTION_LINE, {"line_id": "L-NONE", "shift_hours": 8}),
+            ("L-DUP", ActionType.RESCHEDULE_PRODUCTION, ResourceType.PRODUCTION_LINE, {"line_id": "L-DUP", "shift_hours": 8}),
+            ("L-NULL", ActionType.CHANGE_PRODUCTION_PLAN, ResourceType.PRODUCTION_PLAN, {"production_plan_id": "PLAN-OK", "line_id": "L-NULL", "target_units": 900}),
+        ):
+            act_l = self._make_action(act_type=ptype, res_type=rtype, res_id=lid, params=params)
+            with self.assertRaises(ExecutionGatewayException) as ctx_l:
+                self.gw.execute_action(act_l.action_id, self.pm_id)
+            self.assertEqual(ctx_l.exception.code, "PRECONDITION_FAILED")
+
+        with sqlite3.connect(self.op_db) as conn:
+            conn.execute("DROP TABLE production_lines")
+            conn.execute("CREATE TABLE production_lines (line_id TEXT)")
+            conn.commit()
+        act_l_badcol = self._make_action(
+            act_type=ActionType.CHANGE_PRODUCTION_PLAN, res_type=ResourceType.PRODUCTION_PLAN,
+            res_id="PLAN-OK", params={"production_plan_id": "PLAN-OK", "line_id": "L-ON", "target_units": 900},
+        )
+        with self.assertRaises(ExecutionGatewayException) as ctx_lbc:
+            self.gw.execute_action(act_l_badcol.action_id, self.pm_id)
+        self.assertEqual(ctx_lbc.exception.code, "PRECONDITION_FAILED")
+
+        with sqlite3.connect(self.op_db) as conn:
+            conn.execute("DROP TABLE production_lines")
+            conn.commit()
+        for ptype, rtype, rid, params in (
+            (ActionType.RESCHEDULE_PRODUCTION, ResourceType.PRODUCTION_LINE, "L-ON", {"line_id": "L-ON", "shift_hours": 12}),
+            (ActionType.CHANGE_PRODUCTION_PLAN, ResourceType.PRODUCTION_PLAN, "PLAN-OK", {"production_plan_id": "PLAN-OK", "line_id": "L-ON", "target_units": 900}),
+        ):
+            act_lt = self._make_action(act_type=ptype, res_type=rtype, res_id=rid, params=params)
+            with self.assertRaises(ExecutionGatewayException) as ctx_lt:
+                self.gw.execute_action(act_lt.action_id, self.pm_id)
+            self.assertEqual(ctx_lt.exception.code, "PRECONDITION_FAILED")
+        with sqlite3.connect(self.op_db) as conn:
+            self.assertEqual(conn.execute("SELECT shift_hours FROM production_schedules WHERE line_id='L-ON'").fetchone()[0], 10)
+            self.assertEqual(conn.execute("SELECT target_units FROM production_plans WHERE plan_id='PLAN-OK'").fetchone()[0], 500)
+
+    # 24. NON-UNIQUE SCHEMA, DUPLICATE KEYS & MULTI-ROW UPDATE ROLLBACK
+    def test_24_duplicate_keys_non_unique_schema_and_multi_row_updates_fail_closed(self):
+        dup_db = os.path.join(self.tmpdir.name, "dup.sqlite").replace("\\", "/")
+        with sqlite3.connect(dup_db) as conn:
+            conn.execute("""
+                CREATE TABLE inventory (
+                    sku TEXT NOT NULL,
+                    plant_id TEXT NOT NULL,
+                    reorder_point INT NOT NULL,
+                    quantity INT NOT NULL,
+                    location TEXT NOT NULL
+                )
+            """)
+            conn.execute("INSERT INTO inventory VALUES ('SKU-DUP', 'plant_mumbai', 50, 100, 'A-1')")
+            conn.execute("INSERT INTO inventory VALUES ('SKU-DUP', 'plant_mumbai', 50, 100, 'A-2')")
+            conn.execute("CREATE TABLE production_lines (line_id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+            conn.execute("INSERT INTO production_lines VALUES ('L-ON', 'ACTIVE')")
+            conn.execute("CREATE TABLE production_schedules (line_id TEXT NOT NULL, plant_id TEXT NOT NULL, shift_hours INT NOT NULL)")
+            conn.execute("INSERT INTO production_schedules VALUES ('L-ON', 'plant_mumbai', 8), ('L-ON', 'plant_mumbai', 8)")
+            conn.execute("CREATE TABLE execution_fence_v3 (transaction_id TEXT PRIMARY KEY, fencing_token INTEGER NOT NULL, worker_id TEXT NOT NULL, updated_at TEXT NOT NULL)")
+            conn.commit()
+        self.db_gw.create_connection(
+            DBConnectionRequest(
+                database_type="SQLITE", connection_string=f"sqlite:///{dup_db}",
+                access_mode=AccessMode.READ_WRITE, connection_id="conn_dup_rw", plant_id="plant_mumbai",
+            ),
+            identity=self.pm_id,
+        )
+
+        # (a) Schema without PK/UNIQUE covering predicate fails closed BEFORE writing
+        act_dup = self._make_action(res_id="SKU-DUP", params={"sku": "SKU-DUP", "new_reorder_point": 77})
+        with self.assertRaises(ExecutionGatewayException) as ctx_nu:
+            self.gw.execute_action(act_dup.action_id, self.pm_id)
+        self.assertEqual(ctx_nu.exception.status_code, 424)
+        self.assertEqual(ctx_nu.exception.code, "NON_UNIQUE_TARGET_KEY")
+
+        act_sched = self._make_action(
+            act_type=ActionType.RESCHEDULE_PRODUCTION, res_type=ResourceType.PRODUCTION_LINE,
+            res_id="L-ON", params={"line_id": "L-ON", "shift_hours": 12},
+        )
+        with self.assertRaises(ExecutionGatewayException) as ctx_sn:
+            self.gw.execute_action(act_sched.action_id, self.pm_id)
+        self.assertEqual(ctx_sn.exception.code, "NON_UNIQUE_TARGET_KEY")
+
+        # (b) Even if schema check is bypassed, multi-row SELECT/UPDATE rolls back and fails closed
+        act_bypass = self._make_action(res_id="SKU-DUP", params={"sku": "SKU-DUP", "new_reorder_point": 88})
+        with patch.object(self.gw, "_assert_unique_target_key"):
+            with self.assertRaises(ExecutionGatewayException) as ctx_mr:
+                self.gw.execute_action(act_bypass.action_id, self.pm_id)
+        self.assertEqual(ctx_mr.exception.code, "AMBIGUOUS_TARGET_ROW")
+        with sqlite3.connect(dup_db) as conn:
+            vals = [r[0] for r in conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-DUP' AND plant_id='plant_mumbai'").fetchall()]
+            self.assertEqual(vals, [50, 50])
+
+        # (b2) Even if pre-write SELECT only saw 1 row (e.g., concurrent insert before UPDATE), rowcount==2 rolls back -> AMBIGUOUS_TARGET_UPDATE
+        act_upd = self._make_action(res_id="SKU-DUP", params={"sku": "SKU-DUP", "new_reorder_point": 91})
+        orig_sel = exec_gw_mod.text
+        class _FakeMappingSingle:
+            def __init__(self, real_res):
+                self._real = real_res
+            def mappings(self):
+                return self
+            def fetchmany(self, n):
+                return self._real.mappings().fetchmany(1)
+        from sqlalchemy import engine as _sa_eng
+        orig_conn_exec = _sa_eng.Connection.execute
+        def _single_select_conn_exec(conn_self, stmt, *a, **kw):
+            res = orig_conn_exec(conn_self, stmt, *a, **kw)
+            if "SELECT * FROM inventory WHERE sku = :sku AND plant_id = :plant_id" in str(stmt):
+                return _FakeMappingSingle(res)
+            return res
+        with (
+            patch.object(self.gw, "_assert_unique_target_key"),
+            patch.object(_sa_eng.Connection, "execute", _single_select_conn_exec),
+        ):
+            with self.assertRaises(ExecutionGatewayException) as ctx_au:
+                self.gw.execute_action(act_upd.action_id, self.pm_id)
+        self.assertEqual(ctx_au.exception.code, "AMBIGUOUS_TARGET_UPDATE")
+        with sqlite3.connect(dup_db) as conn:
+            vals2 = [r[0] for r in conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-DUP' AND plant_id='plant_mumbai'").fetchall()]
+            self.assertEqual(vals2, [50, 50])
+
+        # (c) Composite PK (sku, plant_id, location) is NOT covered by WHERE (sku, plant_id) -> rejected
+        comp_db = os.path.join(self.tmpdir.name, "comp.sqlite").replace("\\", "/")
+        with sqlite3.connect(comp_db) as conn:
+            conn.execute("""
+                CREATE TABLE inventory (
+                    sku TEXT NOT NULL,
+                    plant_id TEXT NOT NULL,
+                    location TEXT NOT NULL,
+                    reorder_point INT NOT NULL,
+                    quantity INT NOT NULL,
+                    PRIMARY KEY (sku, plant_id, location)
+                )
+            """)
+            conn.execute("INSERT INTO inventory VALUES ('SKU-C', 'plant_mumbai', 'L1', 50, 100)")
+            conn.execute("INSERT INTO inventory VALUES ('SKU-C', 'plant_mumbai', 'L2', 50, 100)")
+            conn.commit()
+        self.db_gw.create_connection(
+            DBConnectionRequest(
+                database_type="SQLITE", connection_string=f"sqlite:///{comp_db}",
+                access_mode=AccessMode.READ_WRITE, connection_id="conn_comp_rw", plant_id="plant_mumbai",
+            ),
+            identity=self.pm_id,
+        )
+        act_comp = self._make_action(res_id="SKU-C", params={"sku": "SKU-C", "new_reorder_point": 61})
+        with self.assertRaises(ExecutionGatewayException) as ctx_comp:
+            self.gw.execute_action(act_comp.action_id, self.pm_id)
+        self.assertEqual(ctx_comp.exception.code, "NON_UNIQUE_TARGET_KEY")
+
+        # (d) Direct read-back duplicate check rejects 2 matching rows via fetchmany(2)
+        eng_dup = create_engine(f"sqlite:///{dup_db}")
+        try:
+            with eng_dup.connect() as c:
+                with self.assertRaises(ExecutionGatewayException) as ctx_rb:
+                    self.gw._verify_single_row_readback(
+                        c, "inventory", "sku", "SKU-DUP", {"reorder_point": 50}, True, "plant_mumbai"
+                    )
+                self.assertEqual(ctx_rb.exception.code, "AMBIGUOUS_TARGET_READBACK")
+        finally:
+            eng_dup.dispose()
+
+        # (e) Single-column PK (sku) IS a subset of WHERE (sku, plant_id) -> succeeds cleanly on 1 row
+        pk1_db = os.path.join(self.tmpdir.name, "pk1.sqlite").replace("\\", "/")
+        with sqlite3.connect(pk1_db) as conn:
+            conn.execute("CREATE TABLE inventory (sku TEXT PRIMARY KEY, plant_id TEXT NOT NULL, reorder_point INT NOT NULL, quantity INT NOT NULL, location TEXT NOT NULL)")
+            conn.execute("INSERT INTO inventory VALUES ('SKU-1', 'plant_mumbai', 50, 100, 'A-1')")
+            conn.commit()
+        self.db_gw.create_connection(
+            DBConnectionRequest(
+                database_type="SQLITE", connection_string=f"sqlite:///{pk1_db}",
+                access_mode=AccessMode.READ_WRITE, connection_id="conn_pk1_rw", plant_id="plant_mumbai",
+            ),
+            identity=self.pm_id,
+        )
+        act_pk1 = self._make_action(res_id="SKU-1", params={"sku": "SKU-1", "new_reorder_point": 64})
+        self.assertEqual(self.gw.execute_action(act_pk1.action_id, self.pm_id).affected_rows, 1)
+
+    # 25. MONOTONIC WORKER FENCING ACROSS CONCURRENT WORKERS & TWO DATABASES
+    def test_25_worker_fencing_blocks_paused_worker_late_write_and_clobber(self):
+        self._connect_rw()
+
+        # Scenario 1: Worker A pauses AFTER passing coordination-DB fence check right before op DB write.
+        # Reconciler reclaims stale lease and bumps token in BOTH transactions_v3 & execution_fence_v3.
+        # When Worker A resumes, execution_fence_v3 atomically rejects the late write (LEASE_FENCED_OUT).
+        repo_a = SQLiteTransactionRepository(db_path=self.tx_db)
+        repo_b = SQLiteTransactionRepository(db_path=self.tx_db)
+        repo_rec = SQLiteTransactionRepository(db_path=self.tx_db)
+        gw_a = ExecutionGateway(store=self.act_store, tx_repo=repo_a, gateway=self.db_gw, conn_reg=self.conn_reg, ledger=self.ledger)
+        gw_b = ExecutionGateway(store=self.act_store, tx_repo=repo_b, gateway=self.db_gw, conn_reg=self.conn_reg, ledger=self.ledger)
+        gw_rec = ExecutionGateway(store=self.act_store, tx_repo=repo_rec, gateway=self.db_gw, conn_reg=self.conn_reg, ledger=self.ledger)
+        gw_a._worker_id = "worker_a"
+        gw_b._worker_id = "worker_b"
+        gw_rec._worker_id = "reconciler_1"
+
+        act_1 = self._make_action(params={"sku": "SKU-1", "new_reorder_point": 999})
+        tx_1, _ = self.tx_svc.plan_transaction(act_1.action_id, self.op_id)
+        self.tx_repo.update_status(tx_1.transaction_id, "tenant_a", TransactionStatus.READY)
+
+        paused_a = threading.Event()
+        resume_a = threading.Event()
+        real_verify_a = repo_a.verify_lease_fence_atomic
+        pause_once = {"done": False}
+
+        def _pausing_verify_a(*args, **kwargs):
+            res = real_verify_a(*args, **kwargs)
+            if res[0] and not pause_once["done"]:
+                pause_once["done"] = True
+                paused_a.set()
+                resume_a.wait(timeout=10)
+            return res
+
+        worker_a_out = []
+
+        def _run_worker_a():
+            try:
+                gw_a.execute_transaction(tx_1.transaction_id, self.op_id)
+                worker_a_out.append(("ok", None))
+            except ExecutionGatewayException as ex:
+                worker_a_out.append(("err", ex.code))
+
+        with patch.object(repo_a, "verify_lease_fence_atomic", side_effect=_pausing_verify_a):
+            ta = threading.Thread(target=_run_worker_a)
+            ta.start()
+            self.assertTrue(paused_a.wait(timeout=10), "Worker A never hit pre-write fence pause")
+
+            old_ts = (datetime.now(timezone.utc) - timedelta(seconds=600)).isoformat()
+            with sqlite3.connect(self.tx_db) as conn:
+                conn.execute("UPDATE transactions_v3 SET lease_acquired_at = ? WHERE transaction_id = ?", (old_ts, tx_1.transaction_id))
+                conn.commit()
+            rec_1 = gw_rec.reconcile_stale_transaction(tx_1.transaction_id, self.pm_id, stale_after_seconds=300)
+            self.assertEqual(rec_1["status"], TransactionStatus.FAILED_OR_UNKNOWN.value)
+
+            # Direct coordination-DB fence enforcement checks on stale token 1
+            self.assertFalse(repo_a.save_before_images_atomic(tx_1.transaction_id, "tenant_a", [{"table": "inventory"}], expected_worker_id="worker_a", expected_fencing_token=1))
+            self.assertFalse(repo_a.record_execution_outcome_atomic(tx_1.transaction_id, "tenant_a", TransactionStatus.COMMITTED, expected_worker_id="worker_a", expected_fencing_token=1))
+
+            resume_a.set()
+            ta.join(timeout=10)
+
+        self.assertEqual(worker_a_out, [("err", "LEASE_FENCED_OUT")])
+        with sqlite3.connect(self.op_db) as conn:
+            self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_mumbai'").fetchone()[0], 50)
+        self.assertEqual(self.tx_repo.get_by_id(tx_1.transaction_id, "tenant_a").status, TransactionStatus.FAILED_OR_UNKNOWN)
+        self.assertNotEqual(self.act_store.get_by_id(act_1.action_id, "tenant_a").status, ActionStatus.SUCCEEDED)
+
+        # Scenario 2: Worker A paused during rollback, Reconciler reclaims (tok bumped),
+        # Worker B completes rollback (ROLLED_BACK), then Worker A resumes and is fenced out everywhere.
+        with sqlite3.connect(self.op_db) as conn:
+            conn.execute("UPDATE inventory SET reorder_point = 77 WHERE sku='SKU-1' AND plant_id='plant_mumbai'")
+            conn.commit()
+        act_2 = self._make_action()
+        tx_2, _ = self.tx_svc.plan_transaction(act_2.action_id, self.op_id)
+        tx_2.status = TransactionStatus.COMMITTED
+        tx_2.before_images = [{
+            "table": "inventory", "pk_column": "sku", "pk_value": "SKU-1",
+            "plant_id": "plant_mumbai", "has_plant_col": True, "op": "UPDATE",
+            "before_row": {"sku": "SKU-1", "plant_id": "plant_mumbai", "reorder_point": 50, "quantity": 120, "location": "A-1"},
+            "expected_after": {"reorder_point": 77},
+            "rollback_state": "PENDING",
+        }]
+        self.tx_repo.save(tx_2)
+
+        paused_rb = threading.Event()
+        resume_rb = threading.Event()
+        pause_rb_once = {"done": False}
+
+        def _pausing_verify_rb(*args, **kwargs):
+            res = real_verify_a(*args, **kwargs)
+            if res[0] and not pause_rb_once["done"]:
+                pause_rb_once["done"] = True
+                paused_rb.set()
+                resume_rb.wait(timeout=10)
+            return res
+
+        rb_a_out = []
+
+        def _run_rb_a():
+            try:
+                gw_a.rollback_transaction(tx_2.transaction_id, self.pm_id)
+                rb_a_out.append(("ok", None))
+            except ExecutionGatewayException as ex:
+                rb_a_out.append(("err", ex.code))
+
+        with patch.object(repo_a, "verify_lease_fence_atomic", side_effect=_pausing_verify_rb):
+            ta2 = threading.Thread(target=_run_rb_a)
+            ta2.start()
+            self.assertTrue(paused_rb.wait(timeout=10), "Worker A never hit rollback fence pause")
+
+            old_ts = (datetime.now(timezone.utc) - timedelta(seconds=600)).isoformat()
+            with sqlite3.connect(self.tx_db) as conn:
+                conn.execute("UPDATE transactions_v3 SET lease_acquired_at = ? WHERE transaction_id = ?", (old_ts, tx_2.transaction_id))
+                conn.commit()
+            rec_2 = gw_rec.reconcile_stale_transaction(tx_2.transaction_id, self.pm_id, stale_after_seconds=300)
+            self.assertEqual(rec_2["status"], TransactionStatus.ROLLBACK_PENDING.value)
+
+            rb_b = gw_b.rollback_transaction(tx_2.transaction_id, self.pm_id)
+            self.assertEqual(rb_b.status, ExecutionStatus.ROLLED_BACK)
+            self.assertFalse(repo_a.update_before_image_step_state_atomic(tx_2.transaction_id, "tenant_a", 0, "FAILED", expected_worker_id="worker_a", expected_fencing_token=1))
+
+            resume_rb.set()
+            ta2.join(timeout=10)
+
+        self.assertEqual(rb_a_out, [("err", "LEASE_FENCED_OUT")])
+        self.assertEqual(self.tx_repo.get_by_id(tx_2.transaction_id, "tenant_a").status, TransactionStatus.ROLLED_BACK)
+        with sqlite3.connect(self.op_db) as conn:
+            self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_mumbai'").fetchone()[0], 50)
+
+        # Scenario 3: In production, missing execution_fence_v3 fails closed (424 FENCING_TABLE_MISSING)
+        nofence_db = os.path.join(self.tmpdir.name, "nofence.sqlite").replace("\\", "/")
+        with sqlite3.connect(nofence_db) as conn:
+            conn.execute("CREATE TABLE inventory (sku TEXT NOT NULL, plant_id TEXT NOT NULL, reorder_point INT NOT NULL, quantity INT NOT NULL, location TEXT NOT NULL, PRIMARY KEY (sku, plant_id))")
+            conn.execute("INSERT INTO inventory VALUES ('SKU-1', 'plant_mumbai', 50, 120, 'A-1')")
+            conn.commit()
+        self.db_gw.create_connection(
+            DBConnectionRequest(
+                database_type="SQLITE", connection_string=f"sqlite:///{nofence_db}",
+                access_mode=AccessMode.READ_WRITE, connection_id="conn_nofence", plant_id="plant_mumbai",
+            ),
+            identity=self.pm_id,
+        )
+        act_nf = self._make_action()
+        tx_nf, _ = self.tx_svc.plan_transaction(act_nf.action_id, self.op_id)
+        self.tx_repo.update_status(tx_nf.transaction_id, "tenant_a", TransactionStatus.READY)
+        with patch.object(config_mod, "IS_PRODUCTION", True):
+            with self.assertRaises(ExecutionGatewayException) as ctx_nf:
+                self.gw.execute_transaction(tx_nf.transaction_id, self.pm_id)
+        self.assertEqual(ctx_nf.exception.status_code, 424)
+        self.assertEqual(ctx_nf.exception.code, "FENCING_TABLE_MISSING")
+
+    # 26. LEGACY SQLITE MIGRATION ADDS MONOTONIC FENCING_TOKEN
+    def test_26_monotonic_fencing_token_migration_on_legacy_sqlite_db(self):
+        legacy_db = os.path.join(self.tmpdir.name, "legacy_tx.sqlite")
+        with sqlite3.connect(legacy_db) as conn:
+            conn.execute("""
+                CREATE TABLE transactions_v3 (
+                    transaction_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    workspace_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    plant_id TEXT,
+                    action_id TEXT NOT NULL,
+                    action_version TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    transaction_type TEXT NOT NULL,
+                    data_mode TEXT NOT NULL,
+                    access_mode TEXT NOT NULL,
+                    idempotency_key TEXT,
+                    transaction_plan_hash TEXT NOT NULL,
+                    plan_json TEXT NOT NULL,
+                    failure_reason TEXT,
+                    failure_code TEXT,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            conn.commit()
+        repo = SQLiteTransactionRepository(db_path=legacy_db)
+        with sqlite3.connect(legacy_db) as conn:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(transactions_v3)").fetchall()}
+        self.assertIn("fencing_token", cols)
+
+        act = self._make_action()
+        tx, _ = self.tx_svc.plan_transaction(act.action_id, self.op_id)
+        tx.status = TransactionStatus.READY
+        repo.save(tx)
+
+        ok1, _, _, tok1 = repo.claim_for_execution_atomic(tx.transaction_id, "tenant_a", "ws_a", [TransactionStatus.READY], "w1")
+        self.assertTrue(ok1)
+        old_ts = (datetime.now(timezone.utc) - timedelta(seconds=600)).isoformat()
+        with sqlite3.connect(legacy_db) as conn:
+            conn.execute("UPDATE transactions_v3 SET lease_acquired_at = ? WHERE transaction_id = ?", (old_ts, tx.transaction_id))
+            conn.commit()
+        ok2, _, _, tok2 = repo.begin_stale_lease_reconciliation_atomic(tx.transaction_id, "tenant_a", "ws_a", 300, "rec_1")
+        self.assertTrue(ok2)
+        self.assertTrue(repo.record_execution_outcome_atomic(tx.transaction_id, "tenant_a", TransactionStatus.ROLLBACK_PENDING, expected_worker_id="rec_1", expected_fencing_token=tok2))
+        ok3, _, _, tok3 = repo.claim_for_rollback_atomic(tx.transaction_id, "tenant_a", "ws_a", "w2")
+        self.assertTrue(ok3)
+        self.assertEqual((tok1, tok2, tok3), (1, 2, 3))
 
 
 if __name__ == "__main__":
