@@ -143,10 +143,14 @@ async def create_action(
     if not allowed:
         return action_error_response(429, ActionErrorCode.RATE_LIMITED, "Rate limit exceeded.", req_id)
 
-    # 2. Idempotency Check
+    # 2. Idempotency Check (strictly tenant + workspace scoped)
     effective_idempotency_key = idempotency_key or request.idempotency_key
     if effective_idempotency_key:
-        cached_action = action_store.check_idempotency(identity.tenant_id, effective_idempotency_key)
+        cached_action = action_store.check_idempotency(
+            identity.tenant_id,
+            effective_idempotency_key,
+            workspace_id=identity.workspace_id,
+        )
         if cached_action:
             return CreateActionResponse(
                 success=True,
@@ -273,7 +277,12 @@ async def create_action(
         )
 
     # 6. Save Validated Action to Repository
-    action_store.save(action, idempotency_key=effective_idempotency_key)
+    try:
+        action_store.save(action, idempotency_key=effective_idempotency_key)
+    except PermissionError as exc:
+        return action_error_response(403, ActionErrorCode.CROSS_TENANT_VIOLATION, str(exc), req_id)
+    except ValueError as exc:
+        return action_error_response(400, ActionErrorCode.INVALID_ACTION_SCHEMA, str(exc), req_id)
 
     # 7. Audit log event & Persistent Ledger
     log_security_event(
@@ -464,7 +473,7 @@ async def simulate_action_endpoint(
     identity: Identity = Depends(get_current_identity)
 ):
     req_id = extract_request_id(x_request_id)
-    action = action_store.get_by_id(action_id, identity.tenant_id)
+    action = action_store.get_by_scope(action_id, identity.tenant_id, identity.workspace_id)
 
     if not action:
         return action_error_response(
@@ -543,7 +552,7 @@ async def cancel_action_endpoint(
     identity: Identity = Depends(get_current_identity)
 ):
     req_id = extract_request_id(x_request_id)
-    action = action_store.get_by_id(action_id, identity.tenant_id)
+    action = action_store.get_by_scope(action_id, identity.tenant_id, identity.workspace_id)
 
     if not action:
         return action_error_response(
@@ -585,7 +594,7 @@ async def cancel_action_endpoint(
             request_id=req_id
         )
 
-    action_store.update_status(action_id, identity.tenant_id, ActionStatus.CANCELLED)
+    action_store.update_status(action_id, identity.tenant_id, ActionStatus.CANCELLED, workspace_id=identity.workspace_id)
 
     log_security_event(
         event_name="ACTION_CANCELLED",
@@ -643,7 +652,7 @@ async def approve_action(
     identity: Identity = Depends(get_current_identity)
 ):
     req_id = extract_request_id(x_request_id)
-    action = action_store.get_by_id(action_id, identity.tenant_id)
+    action = action_store.get_by_scope(action_id, identity.tenant_id, identity.workspace_id)
     if not action:
         return action_error_response(404, ActionErrorCode.ACTION_NOT_FOUND, f"Action '{action_id}' not found.", req_id)
 
@@ -673,7 +682,7 @@ async def approve_action(
             req_id
         )
 
-    updated = action_store.update_status(action_id, identity.tenant_id, ActionStatus.APPROVED)
+    updated = action_store.update_status(action_id, identity.tenant_id, ActionStatus.APPROVED, workspace_id=identity.workspace_id)
     log_security_event(
         "ACTION_APPROVED",
         {"user_id": identity.user_id, "action_id": action_id, "tenant_id": identity.tenant_id},

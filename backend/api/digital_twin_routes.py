@@ -58,10 +58,15 @@ async def get_twin_entity(
     identity: Identity = Depends(require_permission("digital_twin.read")),
 ):
     """Get current Digital Twin state for an entity."""
-    twin = digital_twin_service.get_twin_entity(
-        tenant_id=identity.tenant_id,
-        entity_id=entity_id,
-    )
+    try:
+        twin = digital_twin_service.get_twin_entity(
+            tenant_id=identity.tenant_id,
+            entity_id=entity_id,
+            workspace_id=identity.workspace_id,
+            identity=identity,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     if not twin:
         raise HTTPException(status_code=404, detail=f"No twin state found for entity '{entity_id}'.")
     return TwinEntityResponse(data=twin)
@@ -74,11 +79,16 @@ async def get_twin_history(
     identity: Identity = Depends(require_permission("digital_twin.read")),
 ):
     """Get historical state versions for an entity."""
-    history = digital_twin_service.get_state_history(
-        tenant_id=identity.tenant_id,
-        entity_id=entity_id,
-        limit=min(limit, 200),
-    )
+    try:
+        history = digital_twin_service.get_state_history(
+            tenant_id=identity.tenant_id,
+            entity_id=entity_id,
+            limit=min(limit, 200),
+            workspace_id=identity.workspace_id,
+            identity=identity,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     return TwinHistoryResponse(data=history, total_count=len(history))
 
 
@@ -88,10 +98,15 @@ async def get_twin_context(
     identity: Identity = Depends(require_permission("digital_twin.read")),
 ):
     """Get Knowledge Graph relationship context for a twin entity."""
-    context = digital_twin_service.get_entity_context(
-        tenant_id=identity.tenant_id,
-        entity_id=entity_id,
-    )
+    try:
+        context = digital_twin_service.get_entity_context(
+            tenant_id=identity.tenant_id,
+            entity_id=entity_id,
+            workspace_id=identity.workspace_id,
+            identity=identity,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     return {"success": True, "data": context}
 
 
@@ -105,19 +120,26 @@ async def ingest_state(
     identity: Identity = Depends(require_permission("digital_twin.manage")),
 ):
     """Ingest observed/derived/simulated state into the Digital Twin."""
-    success, message, twin = digital_twin_service.ingest_state(
-        tenant_id=identity.tenant_id,
-        entity_id=body.entity_id,
-        properties=body.properties,
-        classification=body.classification.value,
-        source_type=body.source_type.value,
-        source_id=body.source_id,
-        observed_at=body.observed_at,
-        effective_at=body.effective_at,
-        confidence=body.confidence.value,
-        metadata=body.metadata,
-        actor_id=identity.user_id,
-    )
+    try:
+        success, message, twin = digital_twin_service.ingest_state(
+            tenant_id=identity.tenant_id,
+            entity_id=body.entity_id,
+            properties=body.properties,
+            classification=body.classification.value,
+            source_type=body.source_type.value,
+            source_id=body.source_id,
+            observed_at=body.observed_at,
+            effective_at=body.effective_at,
+            confidence=body.confidence.value,
+            metadata=body.metadata,
+            workspace_id=identity.workspace_id,
+            actor_id=identity.user_id,
+            identity=identity,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     if not success:
         raise HTTPException(status_code=400, detail=message)
     return TwinEntityResponse(data=twin, message=message)
@@ -133,14 +155,21 @@ async def create_snapshot(
     identity: Identity = Depends(require_permission("digital_twin.manage")),
 ):
     """Create an immutable point-in-time snapshot."""
-    snapshot = digital_twin_service.create_snapshot(
-        tenant_id=identity.tenant_id,
-        snapshot_timestamp=body.snapshot_timestamp,
-        entity_ids=body.entity_ids,
-        description=body.description,
-        metadata=body.metadata,
-        created_by=identity.user_id,
-    )
+    try:
+        snapshot = digital_twin_service.create_snapshot(
+            tenant_id=identity.tenant_id,
+            workspace_id=identity.workspace_id,
+            snapshot_timestamp=body.snapshot_timestamp,
+            entity_ids=body.entity_ids,
+            description=body.description,
+            metadata=body.metadata,
+            created_by=identity.user_id,
+            identity=identity,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     return SnapshotResponse(data=snapshot, message="Snapshot created.")
 
 
@@ -150,10 +179,15 @@ async def get_snapshot(
     identity: Identity = Depends(require_permission("digital_twin.read")),
 ):
     """Retrieve an existing snapshot."""
-    snapshot = digital_twin_service.get_snapshot(
-        tenant_id=identity.tenant_id,
-        snapshot_id=snapshot_id,
-    )
+    try:
+        snapshot = digital_twin_service.get_snapshot(
+            tenant_id=identity.tenant_id,
+            snapshot_id=snapshot_id,
+            workspace_id=identity.workspace_id,
+            identity=identity,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     if not snapshot:
         raise HTTPException(status_code=404, detail=f"Snapshot '{snapshot_id}' not found.")
     return SnapshotResponse(data=snapshot)
@@ -169,15 +203,22 @@ async def create_scenario(
     identity: Identity = Depends(require_permission("digital_twin.scenario")),
 ):
     """Create a simulation scenario isolated from observed state."""
-    success, message, scenario = digital_twin_service.create_scenario(
-        tenant_id=identity.tenant_id,
-        base_snapshot_id=body.base_snapshot_id,
-        name=body.name,
-        description=body.description,
-        overrides=body.overrides,
-        metadata=body.metadata,
-        created_by=identity.user_id,
-    )
+    try:
+        success, message, scenario = digital_twin_service.create_scenario(
+            tenant_id=identity.tenant_id,
+            base_snapshot_id=body.base_snapshot_id,
+            name=body.name,
+            description=body.description,
+            overrides=body.overrides,
+            metadata=body.metadata,
+            workspace_id=identity.workspace_id,
+            created_by=identity.user_id,
+            identity=identity,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     if not success:
         raise HTTPException(status_code=400, detail=message)
     return ScenarioResponse(data=scenario, message=message)
@@ -189,10 +230,15 @@ async def get_scenario(
     identity: Identity = Depends(require_permission("digital_twin.read")),
 ):
     """Retrieve a scenario with its overrides."""
-    scenario = digital_twin_service.get_scenario(
-        tenant_id=identity.tenant_id,
-        scenario_id=scenario_id,
-    )
+    try:
+        scenario = digital_twin_service.get_scenario(
+            tenant_id=identity.tenant_id,
+            scenario_id=scenario_id,
+            workspace_id=identity.workspace_id,
+            identity=identity,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     if not scenario:
         raise HTTPException(status_code=404, detail=f"Scenario '{scenario_id}' not found.")
     return ScenarioResponse(data=scenario)
@@ -208,13 +254,18 @@ async def compare_states(
     identity: Identity = Depends(require_permission("digital_twin.read")),
 ):
     """Compare two twin states deterministically."""
-    success, message, diffs = digital_twin_service.compare_states(
-        tenant_id=identity.tenant_id,
-        source_type=body.source_type,
-        source_id=body.source_id,
-        target_type=body.target_type,
-        target_id=body.target_id,
-    )
+    try:
+        success, message, diffs = digital_twin_service.compare_states(
+            tenant_id=identity.tenant_id,
+            source_type=body.source_type,
+            source_id=body.source_id,
+            target_type=body.target_type,
+            target_id=body.target_id,
+            workspace_id=identity.workspace_id,
+            identity=identity,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     if not success:
         raise HTTPException(status_code=400, detail=message)
     return CompareResponse(diffs=diffs, total_changes=len(diffs))
@@ -228,8 +279,13 @@ async def compare_states(
 async def validate_consistency(
     identity: Identity = Depends(require_permission("digital_twin.read")),
 ):
-    """Run consistency validation on all twin entities."""
-    report = digital_twin_service.validate_consistency(
-        tenant_id=identity.tenant_id,
-    )
+    """Run consistency validation on all twin entities in caller's authorized scope."""
+    try:
+        report = digital_twin_service.validate_consistency(
+            tenant_id=identity.tenant_id,
+            workspace_id=identity.workspace_id,
+            identity=identity,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     return ValidationResponse(report=report)

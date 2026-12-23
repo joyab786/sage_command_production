@@ -123,7 +123,7 @@ async def evaluate_action_policy(
         )
 
     # 2. Strict Tenant & Workspace Isolation Boundary
-    if action.tenant_id != identity.tenant_id or (action.workspace_id and action.workspace_id != identity.workspace_id):
+    if action.tenant_id != identity.tenant_id or not action.workspace_id or action.workspace_id != identity.workspace_id:
         log_security_event(
             event_name="CROSS_TENANT_ACCESS_BLOCKED",
             user_id=identity.user_id,
@@ -266,9 +266,13 @@ async def list_policies(
     x_request_id: Optional[str] = Header(None, alias="X-Request-ID"),
     identity: Identity = Depends(require_permission("policy.read"))
 ):
-    """Lists registered governance policies scoped to caller's tenant."""
+    """Lists registered governance policies scoped to caller's tenant and workspace."""
     req_id = x_request_id or f"req_{uuid.uuid4().hex[:8]}"
-    policies = policy_service.store.list_policies(tenant_id=identity.tenant_id, active_only=active_only)
+    policies = policy_service.store.list_policies(
+        tenant_id=identity.tenant_id,
+        active_only=active_only,
+        workspace_id=identity.workspace_id,
+    )
 
     return PolicyListResponse(
         success=True,
@@ -300,13 +304,21 @@ async def get_policy(
             request_id=req_id
         )
 
-    # Check tenant scope
+    # Check tenant and workspace scope
     p_tenant = policy.scope.get("tenant_id")
     if p_tenant and p_tenant != identity.tenant_id:
         return policy_error_response(
             status_code=404,
             code="POLICY_NOT_FOUND",
             message=f"Policy '{policy_id}' not found in tenant scope.",
+            request_id=req_id
+        )
+    p_ws = (policy.scope.get("workspace_id") or "").strip() if isinstance(policy.scope.get("workspace_id"), str) else ""
+    if p_ws and p_ws != identity.workspace_id:
+        return policy_error_response(
+            status_code=404,
+            code="POLICY_NOT_FOUND",
+            message=f"Policy '{policy_id}' not found in workspace scope.",
             request_id=req_id
         )
 
@@ -342,6 +354,14 @@ async def get_policy_version(
 
     p_tenant = policy.scope.get("tenant_id")
     if p_tenant and p_tenant != identity.tenant_id:
+        return policy_error_response(
+            status_code=404,
+            code="POLICY_VERSION_NOT_FOUND",
+            message=f"Policy '{policy_id}' version '{version}' not found.",
+            request_id=req_id
+        )
+    p_ws = (policy.scope.get("workspace_id") or "").strip() if isinstance(policy.scope.get("workspace_id"), str) else ""
+    if p_ws and p_ws != identity.workspace_id:
         return policy_error_response(
             status_code=404,
             code="POLICY_VERSION_NOT_FOUND",
@@ -389,9 +409,26 @@ async def create_policy(
             request_id=req_id
         )
 
+    requested_ws = (policy.scope.get("workspace_id") or "").strip() if isinstance(policy.scope.get("workspace_id"), str) else ""
+    if requested_ws and requested_ws != identity.workspace_id:
+        log_security_event(
+            event_name="CROSS_WORKSPACE_POLICY_WRITE_BLOCKED",
+            user_id=identity.user_id,
+            details={"caller_workspace": identity.workspace_id, "requested_workspace": requested_ws, "policy_id": policy.policy_id},
+            severity="WARNING"
+        )
+        return policy_error_response(
+            status_code=403,
+            code="WORKSPACE_MISMATCH",
+            message="Cannot create or overwrite a policy for another workspace.",
+            request_id=req_id
+        )
+
     # Always enforce caller's authenticated tenant scope (never allow tenant-created global overrides)
     policy.scope = dict(policy.scope or {})
     policy.scope["tenant_id"] = identity.tenant_id
+    if requested_ws:
+        policy.scope["workspace_id"] = identity.workspace_id
 
     # Guard against colliding with an existing global or foreign-tenant (policy_id, policy_version)
     existing = policy_service.store.get_policy(policy.policy_id, version=policy.policy_version)
@@ -492,9 +529,25 @@ async def activate_policy(
             message=f"Policy '{policy_id}' not found.",
             request_id=req_id
         )
+    p_ws = (policy.scope.get("workspace_id") or "").strip() if isinstance(policy.scope.get("workspace_id"), str) else ""
+    if p_ws and p_ws != identity.workspace_id:
+        return policy_error_response(
+            status_code=404,
+            code="POLICY_NOT_FOUND",
+            message=f"Policy '{policy_id}' not found.",
+            request_id=req_id
+        )
 
     policy.status = PolicyLifecycle.ACTIVE
-    saved = policy_service.store.save_policy(policy)
+    try:
+        saved = policy_service.store.save_policy(policy)
+    except PermissionError as exc:
+        return policy_error_response(
+            status_code=403,
+            code="POLICY_WRITE_FORBIDDEN",
+            message=str(exc),
+            request_id=req_id
+        )
 
     log_security_event(
         event_name="POLICY_VERSION_ACTIVATED",
@@ -552,9 +605,25 @@ async def disable_policy(
             message=f"Policy '{policy_id}' not found.",
             request_id=req_id
         )
+    p_ws = (policy.scope.get("workspace_id") or "").strip() if isinstance(policy.scope.get("workspace_id"), str) else ""
+    if p_ws and p_ws != identity.workspace_id:
+        return policy_error_response(
+            status_code=404,
+            code="POLICY_NOT_FOUND",
+            message=f"Policy '{policy_id}' not found.",
+            request_id=req_id
+        )
 
     policy.status = PolicyLifecycle.DISABLED
-    saved = policy_service.store.save_policy(policy)
+    try:
+        saved = policy_service.store.save_policy(policy)
+    except PermissionError as exc:
+        return policy_error_response(
+            status_code=403,
+            code="POLICY_WRITE_FORBIDDEN",
+            message=str(exc),
+            request_id=req_id
+        )
 
     log_security_event(
         event_name="POLICY_VERSION_DISABLED",

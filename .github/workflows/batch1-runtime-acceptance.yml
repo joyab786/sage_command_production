@@ -49,6 +49,19 @@ jobs:
           python --version | tee artifacts/py-${{ matrix.python-version }}/python-version.txt
           pip freeze | tee artifacts/py-${{ matrix.python-version }}/pip-freeze.txt
 
+      - name: Run new targeted security closure regressions
+        id: security_closure
+        run: |
+          set +e
+          set -o pipefail
+          pytest -v --tb=long \
+            --junitxml=artifacts/py-${{ matrix.python-version }}/junit-security-closure.xml \
+            backend/test_v3_batch1_identity_authz.py -k TestBatch1SecurityClosure \
+            2>&1 | tee artifacts/py-${{ matrix.python-version }}/security-closure.log
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          echo "SECURITY_CLOSURE_EXIT=$rc"
+
       - name: Run new Batch 1 regression tests
         id: batch1_regressions
         run: |
@@ -139,11 +152,13 @@ jobs:
 
       - name: Enforce overall pass status
         run: |
+          echo "Security closure exit:    ${{ steps.security_closure.outputs.exit_code }}"
           echo "Batch 1 regressions exit: ${{ steps.batch1_regressions.outputs.exit_code }}"
           echo "Required exit:            ${{ steps.required_tests.outputs.exit_code }}"
           echo "Related exit:             ${{ steps.related_tests.outputs.exit_code }}"
           echo "Full exit:                ${{ steps.full_suite.outputs.exit_code }}"
-          if [ "${{ steps.batch1_regressions.outputs.exit_code }}" != "0" ] || \
+          if [ "${{ steps.security_closure.outputs.exit_code }}" != "0" ] || \
+             [ "${{ steps.batch1_regressions.outputs.exit_code }}" != "0" ] || \
              [ "${{ steps.required_tests.outputs.exit_code }}" != "0" ] || \
              [ "${{ steps.related_tests.outputs.exit_code }}" != "0" ] || \
              [ "${{ steps.full_suite.outputs.exit_code }}" != "0" ]; then

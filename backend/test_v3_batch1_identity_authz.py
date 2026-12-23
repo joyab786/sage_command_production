@@ -14,7 +14,9 @@ with isolated temp SQLite databases and proper try/finally cleanup.
 import os
 import sys
 import time
+import sqlite3
 import tempfile
+import threading
 import unittest
 import subprocess
 from unittest.mock import patch
@@ -692,11 +694,18 @@ class TestBatch1FinalVerificationRegressions(unittest.TestCase):
     def test_digital_twin_repository_persistence_isolation(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             repo = DigitalTwinRepository(db_path=os.path.join(tmpdir, "dt.sqlite"))
-            self.assertIsNone(repo.get_twin_state("", "ent_1"))
-            self.assertEqual(repo.list_twin_states("   "), ([], 0))
-            self.assertIsNone(repo.get_snapshot("", "snap_1"))
-            self.assertIsNone(repo.get_scenario("", "scen_1"))
-            self.assertEqual(repo.get_all_entity_ids(""), [])
+            self.assertIsNone(repo.get_twin_state("", "ent_1", "workspace_A"))
+            self.assertIsNone(repo.get_twin_state("tenant_A", "ent_1", ""))
+            self.assertEqual(repo.list_twin_states("   ", workspace_id="workspace_A", include_all_plants=True), ([], 0))
+            self.assertEqual(repo.list_twin_states("tenant_A", workspace_id="", include_all_plants=True), ([], 0))
+            self.assertEqual(repo.list_twin_states("tenant_A", workspace_id="workspace_A"), ([], 0))
+            self.assertIsNone(repo.get_snapshot("", "snap_1", "workspace_A"))
+            self.assertIsNone(repo.get_snapshot("tenant_A", "snap_1", ""))
+            self.assertIsNone(repo.get_scenario("", "scen_1", "workspace_A"))
+            self.assertIsNone(repo.get_scenario("tenant_A", "scen_1", ""))
+            self.assertEqual(repo.get_all_entity_ids("", "workspace_A", include_all_plants=True), [])
+            self.assertEqual(repo.get_all_entity_ids("tenant_A", "", include_all_plants=True), [])
+            self.assertEqual(repo.get_all_entity_ids("tenant_A", "workspace_A"), [])
 
             now = "2026-10-01T00:00:00Z"
             repo.upsert_twin_state(
@@ -712,8 +721,16 @@ class TestBatch1FinalVerificationRegressions(unittest.TestCase):
                     state_version=2, observed_at=now, effective_at=now, recorded_at=now,
                     freshness="FRESH", conflict_state="NONE", metadata={}, properties=[],
                 )
-            self.assertIsNone(repo.get_twin_state("tenant_B", "ent_1"))
-            self.assertEqual(repo.get_twin_state("tenant_A", "ent_1")["state_version"], 1)
+            with self.assertRaises(PermissionError):
+                repo.upsert_twin_state(
+                    twin_id="twin_1", entity_id="ent_1", tenant_id="tenant_A",
+                    workspace_id="workspace_B", plant_id="plant_A", entity_type="MACHINE",
+                    state_version=2, observed_at=now, effective_at=now, recorded_at=now,
+                    freshness="FRESH", conflict_state="NONE", metadata={}, properties=[],
+                )
+            self.assertIsNone(repo.get_twin_state("tenant_B", "ent_1", "workspace_B"))
+            self.assertIsNone(repo.get_twin_state("tenant_A", "ent_1", "workspace_B"))
+            self.assertEqual(repo.get_twin_state("tenant_A", "ent_1", "workspace_A")["state_version"], 1)
 
             repo.create_snapshot(
                 snapshot_id="snap_a", tenant_id="tenant_A", workspace_id="workspace_A",
@@ -725,6 +742,12 @@ class TestBatch1FinalVerificationRegressions(unittest.TestCase):
                     scenario_id="scen_b", tenant_id="tenant_B", workspace_id="workspace_B",
                     base_snapshot_id="snap_a", name="Cross", description="Cross",
                     created_at=now, created_by="u_b", metadata={}, overrides=[],
+                )
+            with self.assertRaises(PermissionError):
+                repo.create_scenario(
+                    scenario_id="scen_ws_b", tenant_id="tenant_A", workspace_id="workspace_B",
+                    base_snapshot_id="snap_a", name="CrossWS", description="CrossWS",
+                    created_at=now, created_by="u_a2", metadata={}, overrides=[],
                 )
 
     def test_action_store_persistence_isolation(self):
@@ -1016,6 +1039,528 @@ class TestBatch1FinalVerificationRegressions(unittest.TestCase):
                 },
             )
             self.assertEqual(r_cross_plant_sim.status_code, 403)
+
+
+class TestBatch1SecurityClosure(unittest.TestCase):
+    """Security closure regressions using real SQLite files, separate store instances,
+    concurrent threads, trigger-induced DB failures, and real FastAPI routes."""
+
+    @staticmethod
+    def _make_action(action_id: str, tenant_id: str, workspace_id: str, idempotency_key: str = None) -> Action:
+        return Action(
+            action_id=action_id,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            session_id=f"sess_{tenant_id}_{workspace_id}",
+            action_type=ActionType.ADJUST_REORDER_POINT,
+            version="1.0",
+            target=ActionTarget(resource_type=ResourceType.SKU, resource_id="SKU-CL-1", plant_id="plant_A"),
+            parameters={"new_reorder_point": 120},
+            reason=ActionReason(summary="Closure test action", justification="Atomic isolation test", reason_code="TEST"),
+            system_risk_level=RiskLevel.LOW,
+            estimated_cost=CostEstimate(value=25.0, currency="USD"),
+            data_mode="REAL",
+            status=ActionStatus.PROPOSED,
+            idempotency_key=idempotency_key,
+        )
+
+    @staticmethod
+    def _make_policy(policy_id: str, version: str, scope: dict, name: str = "Scoped Policy") -> Policy:
+        return Policy(
+            policy_id=policy_id,
+            policy_version=version,
+            name=name,
+            description="Security closure test policy",
+            status=PolicyLifecycle.ACTIVE,
+            priority=50,
+            scope=scope,
+            rules=[
+                PolicyRule(
+                    rule_id="r_closure",
+                    name="Test rule",
+                    conditions=[
+                        PolicyCondition(
+                            field=PolicyConditionCategory.DATA_MODE,
+                            operator=PolicyOperator.EQUALS,
+                            value="REAL",
+                        )
+                    ],
+                    effect=PolicyEffect.HOLD,
+                    explanation="closure verification",
+                )
+            ],
+        )
+
+    def _build_dt_stack(self, tmpdir: str):
+        try:
+            from services.digital_twin_service import DigitalTwinService
+            from services.ontology_repository import SQLiteOntologyRepository
+            from services.ontology_service import OntologyService
+            from services.knowledge_graph_repository import SQLiteKnowledgeGraphRepository
+            from services.knowledge_graph_service import KnowledgeGraphService
+            from data.schemas.ontology_contract import EntityType, RelationshipType
+        except ModuleNotFoundError:
+            from backend.services.digital_twin_service import DigitalTwinService
+            from backend.services.ontology_repository import SQLiteOntologyRepository
+            from backend.services.ontology_service import OntologyService
+            from backend.services.knowledge_graph_repository import SQLiteKnowledgeGraphRepository
+            from backend.services.knowledge_graph_service import KnowledgeGraphService
+            from backend.data.schemas.ontology_contract import EntityType, RelationshipType
+
+        dt_repo = DigitalTwinRepository(db_path=os.path.join(tmpdir, "dt.sqlite"))
+        onto_repo = SQLiteOntologyRepository(db_path=os.path.join(tmpdir, "onto.sqlite"))
+        onto_svc = OntologyService(repo=onto_repo)
+        kg_repo = SQLiteKnowledgeGraphRepository(db_path=os.path.join(tmpdir, "kg.sqlite"))
+        kg_svc = KnowledgeGraphService(repo=kg_repo, ontology_svc=onto_svc)
+        dt_svc = DigitalTwinService(repo=dt_repo, ontology_svc=onto_svc, kg_svc=kg_svc)
+        return dt_repo, onto_svc, kg_svc, dt_svc, EntityType, RelationshipType
+
+    def test_action_store_two_tenants_same_id_separate_instances(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = os.path.join(tmpdir, "actions_shared.sqlite")
+            store_a = ActionStore(db_path=db_file)
+            store_b = ActionStore(db_path=db_file)
+
+            act_a = self._make_action("act_shared_tenant", "tenant_A", "workspace_A", idempotency_key="idem_1")
+            store_a.save(act_a)
+
+            act_b = self._make_action("act_shared_tenant", "tenant_B", "workspace_B", idempotency_key="idem_1")
+            with self.assertRaises(PermissionError):
+                store_b.save(act_b)
+
+            # store_b cache was not poisoned by the rejected write, and tenant A remains intact
+            self.assertNotIn("act_shared_tenant", store_b._actions)
+            self.assertNotIn("tenant_B:workspace_B:idem_1", store_b._idempotency_cache)
+            persisted = store_b.get_by_id("act_shared_tenant", "tenant_A")
+            self.assertIsNotNone(persisted)
+            self.assertEqual(persisted.tenant_id, "tenant_A")
+            self.assertIsNone(store_b.check_idempotency("tenant_B", "idem_1", workspace_id="workspace_B"))
+
+    def test_action_store_same_tenant_different_workspace_isolation(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = os.path.join(tmpdir, "actions_ws.sqlite")
+            store_a = ActionStore(db_path=db_file)
+            store_b = ActionStore(db_path=db_file)
+
+            act_wa = self._make_action("act_shared_ws", "tenant_A", "workspace_A", idempotency_key="idem_ws")
+            store_a.save(act_wa)
+
+            act_wb = self._make_action("act_shared_ws", "tenant_A", "workspace_B", idempotency_key="idem_ws")
+            with self.assertRaises(PermissionError):
+                store_b.save(act_wb)
+
+            self.assertIsNone(store_b.get_by_scope("act_shared_ws", "tenant_A", "workspace_B"))
+            self.assertIsNone(store_b.check_idempotency("tenant_A", "idem_ws", workspace_id="workspace_B"))
+            self.assertIsNone(store_b.check_idempotency("tenant_A", "idem_ws", workspace_id=""))
+            self.assertIsNone(store_b.update_status("act_shared_ws", "tenant_A", ActionStatus.APPROVED, workspace_id="workspace_B"))
+            self.assertEqual(store_b.list_actions("tenant_A", workspace_id="workspace_B"), ([], 0))
+            self.assertEqual(store_b.get_by_scope("act_shared_ws", "tenant_A", "workspace_A").workspace_id, "workspace_A")
+            self.assertEqual(store_b.get_by_scope("act_shared_ws", "tenant_A", "workspace_A").status, ActionStatus.PROPOSED)
+
+            # Empty workspace_id rejected on save
+            act_empty_ws = self._make_action("act_empty_ws", "tenant_A", "")
+            with self.assertRaises(ValueError):
+                store_a.save(act_empty_ws)
+
+    def test_action_store_concurrent_cross_tenant_writes(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = os.path.join(tmpdir, "actions_race.sqlite")
+            store_a = ActionStore(db_path=db_file)
+            store_b = ActionStore(db_path=db_file)
+
+            for i in range(10):
+                action_id = f"act_race_{i}"
+                barrier = threading.Barrier(2)
+                outcomes = {}
+
+                def worker(label, store, tenant, ws):
+                    act = self._make_action(action_id, tenant, ws)
+                    barrier.wait()
+                    try:
+                        store.save(act)
+                        outcomes[label] = ("ok", tenant)
+                    except PermissionError:
+                        outcomes[label] = ("denied", tenant)
+                    except Exception as exc:
+                        outcomes[label] = ("error", f"{type(exc).__name__}: {exc}")
+
+                t1 = threading.Thread(target=worker, args=("A", store_a, "tenant_A", "workspace_A"))
+                t2 = threading.Thread(target=worker, args=("B", store_b, "tenant_B", "workspace_B"))
+                t1.start()
+                t2.start()
+                t1.join(timeout=15)
+                t2.join(timeout=15)
+
+                statuses = sorted(v[0] for v in outcomes.values())
+                self.assertEqual(statuses, ["denied", "ok"], f"Round {i} outcomes: {outcomes}")
+
+                winner_tenant = next(v[1] for v in outcomes.values() if v[0] == "ok")
+                loser_tenant = next(v[1] for v in outcomes.values() if v[0] == "denied")
+                verifier = ActionStore(db_path=db_file)
+                self.assertIsNotNone(verifier.get_by_id(action_id, winner_tenant))
+                self.assertIsNone(verifier.get_by_id(action_id, loser_tenant))
+
+    def test_action_store_ownership_check_and_persistence_failures_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = os.path.join(tmpdir, "actions_fail.sqlite")
+            store = ActionStore(db_path=db_file)
+
+            # 1. Ownership-check DB failure must abort and NOT fall through to write
+            act_fail_chk = self._make_action("act_chk_fail", "tenant_A", "workspace_A", idempotency_key="idem_chk")
+            with patch.object(store, "_get_tx_connection", side_effect=sqlite3.OperationalError("simulated db outage")):
+                with self.assertRaises(sqlite3.OperationalError):
+                    store.save(act_fail_chk)
+            self.assertNotIn("act_chk_fail", store._actions)
+            self.assertEqual(len(store._idempotency_cache), 0)
+            self.assertIsNone(store.get_by_id("act_chk_fail", "tenant_A"))
+
+            # 2. Persistence write failure (SQLite trigger) must raise and not corrupt cache
+            with sqlite3.connect(db_file) as conn:
+                conn.execute("""
+                    CREATE TRIGGER block_insert_test BEFORE INSERT ON actions_v3
+                    WHEN NEW.action_id = 'act_write_fail'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'simulated persistence failure');
+                    END;
+                """)
+                conn.commit()
+
+            act_write_fail = self._make_action("act_write_fail", "tenant_A", "workspace_A", idempotency_key="idem_wf")
+            with self.assertRaises(sqlite3.IntegrityError):
+                store.save(act_write_fail)
+            self.assertNotIn("act_write_fail", store._actions)
+            self.assertNotIn("tenant_A:workspace_A:idem_wf", store._idempotency_cache)
+            self.assertIsNone(store.get_by_id("act_write_fail", "tenant_A"))
+
+            # 3. Update failure must not mutate cached status
+            act_ok = self._make_action("act_upd_fail", "tenant_A", "workspace_A")
+            store.save(act_ok)
+            with sqlite3.connect(db_file) as conn:
+                conn.execute("""
+                    CREATE TRIGGER block_update_test BEFORE UPDATE ON actions_v3
+                    WHEN NEW.action_id = 'act_upd_fail'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'simulated update failure');
+                    END;
+                """)
+                conn.commit()
+
+            with self.assertRaises(sqlite3.IntegrityError):
+                store.update_status("act_upd_fail", "tenant_A", ActionStatus.APPROVED, workspace_id="workspace_A")
+            self.assertEqual(store._actions["act_upd_fail"].status, ActionStatus.PROPOSED)
+            self.assertEqual(store.get_by_id("act_upd_fail", "tenant_A").status, ActionStatus.PROPOSED)
+
+    def test_policy_store_cross_tenant_workspace_and_stale_cache_atomic(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = os.path.join(tmpdir, "policies_shared.sqlite")
+            store_a = PolicyStore(db_path=db_file)
+            store_b = PolicyStore(db_path=db_file)
+
+            # Global policy protected across separate instances
+            gpol = self._make_policy("POL-GLOB-CL", "1.0", {})
+            store_a.save_policy(gpol)
+            spoof_g = self._make_policy("POL-GLOB-CL", "1.0", {"tenant_id": "tenant_A"}, name="Spoofed")
+            with self.assertRaises(PermissionError):
+                store_b.save_policy(spoof_g)
+
+            # Cross-tenant collision across separate instances
+            pol_a = self._make_policy("POL-TEN-CL", "1.0", {"tenant_id": "tenant_A"}, name="Owner A")
+            store_a.save_policy(pol_a)
+            pol_b = self._make_policy("POL-TEN-CL", "1.0", {"tenant_id": "tenant_B"}, name="Attacker B")
+            # Poison store_b cache to prove DB is the sole ownership authority
+            store_b._policies["POL-TEN-CL:1.0"] = pol_b
+            with self.assertRaises(PermissionError):
+                store_b.save_policy(pol_b)
+            verifier = PolicyStore(db_path=db_file)
+            self.assertEqual(verifier.get_policy("POL-TEN-CL", "1.0").scope.get("tenant_id"), "tenant_A")
+
+            # Same-tenant, different-workspace collisions
+            pol_wa = self._make_policy("POL-WS-CL", "1.0", {"tenant_id": "tenant_A", "workspace_id": "workspace_A"})
+            store_a.save_policy(pol_wa)
+            with self.assertRaises(PermissionError):
+                store_b.save_policy(self._make_policy("POL-WS-CL", "1.0", {"tenant_id": "tenant_A", "workspace_id": "workspace_B"}))
+            with self.assertRaises(PermissionError):
+                store_b.save_policy(self._make_policy("POL-WS-CL", "1.0", {"tenant_id": "tenant_A"}))
+
+            # Reverse: tenant-wide cannot be narrowed to workspace-scoped
+            pol_tw = self._make_policy("POL-TW-CL", "1.0", {"tenant_id": "tenant_A"})
+            store_a.save_policy(pol_tw)
+            with self.assertRaises(PermissionError):
+                store_b.save_policy(self._make_policy("POL-TW-CL", "1.0", {"tenant_id": "tenant_A", "workspace_id": "workspace_A"}))
+
+            # Listing respects workspace isolation
+            ws_b_ids = {p.policy_id for p in store_b.list_policies(tenant_id="tenant_A", workspace_id="workspace_B")}
+            self.assertNotIn("POL-WS-CL", ws_b_ids)
+            ws_a_ids = {p.policy_id for p in store_b.list_policies(tenant_id="tenant_A", workspace_id="workspace_A")}
+            self.assertIn("POL-WS-CL", ws_a_ids)
+
+            # Persistence failure does not corrupt cache or policy_hash
+            with sqlite3.connect(db_file) as conn:
+                conn.execute("""
+                    CREATE TRIGGER block_pol_insert BEFORE INSERT ON policies_v3
+                    WHEN NEW.policy_id = 'POL-FAIL-CL'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'simulated policy write failure');
+                    END;
+                """)
+                conn.commit()
+            pol_fail = self._make_policy("POL-FAIL-CL", "1.0", {"tenant_id": "tenant_A", "workspace_id": "workspace_A"})
+            orig_hash = pol_fail.policy_hash
+            pol_fail.name = "Changed Uncommitted"
+            with self.assertRaises(sqlite3.IntegrityError):
+                store_a.save_policy(pol_fail)
+            self.assertEqual(pol_fail.policy_hash, orig_hash)
+            self.assertNotIn("POL-FAIL-CL:1.0", store_a._policies)
+
+    def test_policy_store_concurrent_ownership_collision(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = os.path.join(tmpdir, "policies_race.sqlite")
+            store_a = PolicyStore(db_path=db_file)
+            store_b = PolicyStore(db_path=db_file)
+
+            for i in range(10):
+                pid = f"POL-RACE-{i}"
+                barrier = threading.Barrier(2)
+                outcomes = {}
+
+                def worker(label, store, tenant, ws):
+                    pol = self._make_policy(pid, "1.0", {"tenant_id": tenant, "workspace_id": ws}, name=f"Owner {label}")
+                    barrier.wait()
+                    try:
+                        store.save_policy(pol)
+                        outcomes[label] = ("ok", tenant)
+                    except PermissionError:
+                        outcomes[label] = ("denied", tenant)
+                    except Exception as exc:
+                        outcomes[label] = ("error", f"{type(exc).__name__}: {exc}")
+
+                t1 = threading.Thread(target=worker, args=("A", store_a, "tenant_A", "workspace_A"))
+                t2 = threading.Thread(target=worker, args=("B", store_b, "tenant_B", "workspace_B"))
+                t1.start()
+                t2.start()
+                t1.join(timeout=15)
+                t2.join(timeout=15)
+
+                statuses = sorted(v[0] for v in outcomes.values())
+                self.assertEqual(statuses, ["denied", "ok"], f"Round {i} outcomes: {outcomes}")
+
+                winner_tenant = next(v[1] for v in outcomes.values() if v[0] == "ok")
+                verifier = PolicyStore(db_path=db_file)
+                self.assertEqual(verifier.get_policy(pid, "1.0").scope.get("tenant_id"), winner_tenant)
+
+    def test_digital_twin_workspace_and_plant_isolation_service_and_repo(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dt_repo, onto_svc, kg_svc, dt_svc, EntityType, RelationshipType = self._build_dt_stack(tmpdir)
+
+            sys_a_wa = Identity(user_id="sys", tenant_id="tenant_A", workspace_id="ws_A", roles=["SYSTEM"], assigned_plants=["plant_1"], status="ACTIVE")
+            sys_a_wb = Identity(user_id="sys", tenant_id="tenant_A", workspace_id="ws_B", roles=["SYSTEM"], assigned_plants=["plant_1"], status="ACTIVE")
+            sys_b_wb = Identity(user_id="sys", tenant_id="tenant_B", workspace_id="ws_B", roles=["SYSTEM"], assigned_plants=["plant_1"], status="ACTIVE")
+
+            onto_svc.create_entity(identity=sys_a_wa, entity_id="m_wa_p1", entity_type=EntityType.MACHINE, canonical_name="M WA P1", display_name="M WA P1", workspace_id="ws_A", plant_id="plant_1")
+            onto_svc.create_entity(identity=sys_a_wa, entity_id="m_wa_p2", entity_type=EntityType.MACHINE, canonical_name="M WA P2", display_name="M WA P2", workspace_id="ws_A", plant_id="plant_2")
+            onto_svc.create_entity(identity=sys_a_wb, entity_id="m_wb_p1", entity_type=EntityType.MACHINE, canonical_name="M WB P1", display_name="M WB P1", workspace_id="ws_B", plant_id="plant_1")
+            onto_svc.create_entity(identity=sys_b_wb, entity_id="m_tb_p1", entity_type=EntityType.MACHINE, canonical_name="M TB P1", display_name="M TB P1", workspace_id="ws_B", plant_id="plant_1")
+
+            # Add cross-plant and cross-workspace KG relationships to ensure context filters them out
+            onto_svc.create_relationship(identity=sys_a_wa, relationship_type=RelationshipType.CONNECTED_TO, source_entity_id="m_wa_p1", target_entity_id="m_wa_p2", workspace_id="ws_A", plant_id="plant_1")
+            onto_svc.create_relationship(identity=sys_a_wa, relationship_type=RelationshipType.CONNECTED_TO, source_entity_id="m_wa_p1", target_entity_id="m_wb_p1", workspace_id="ws_A", plant_id="plant_1")
+
+            id_wa_p1 = Identity(user_id="u_wa1", tenant_id="tenant_A", workspace_id="ws_A", roles=["PLANT_MANAGER"], assigned_plants=["plant_1"], status="ACTIVE")
+            id_wa_p2 = Identity(user_id="u_wa2", tenant_id="tenant_A", workspace_id="ws_A", roles=["PLANT_MANAGER"], assigned_plants=["plant_2"], status="ACTIVE")
+            id_wb_p1 = Identity(user_id="u_wb1", tenant_id="tenant_A", workspace_id="ws_B", roles=["PLANT_MANAGER"], assigned_plants=["plant_1"], status="ACTIVE")
+            id_tb_p1 = Identity(user_id="u_tb1", tenant_id="tenant_B", workspace_id="ws_B", roles=["PLANT_MANAGER"], assigned_plants=["plant_1"], status="ACTIVE")
+            id_no_plant = Identity(user_id="u_np", tenant_id="tenant_A", workspace_id="ws_A", roles=["PLANT_MANAGER"], assigned_plants=[], status="ACTIVE")
+            id_pending = Identity(user_id="u_pend", tenant_id="tenant_A", workspace_id="ws_A", roles=["PLANT_MANAGER"], assigned_plants=["plant_1"], status="PENDING")
+
+            # Authorized ingest succeeds for each entity in its own scope
+            ok1, _, t1 = dt_svc.ingest_state("tenant_A", "m_wa_p1", [{"property_name": "temp", "value": 70}], workspace_id="ws_A", identity=id_wa_p1)
+            ok2, _, t2 = dt_svc.ingest_state("tenant_A", "m_wa_p2", [{"property_name": "temp", "value": 90}], workspace_id="ws_A", identity=id_wa_p2)
+            ok3, _, _ = dt_svc.ingest_state("tenant_A", "m_wb_p1", [{"property_name": "temp", "value": 55}], workspace_id="ws_B", identity=id_wb_p1)
+            ok4, _, _ = dt_svc.ingest_state("tenant_B", "m_tb_p1", [{"property_name": "temp", "value": 44}], workspace_id="ws_B", identity=id_tb_p1)
+            self.assertTrue(ok1 and ok2 and ok3 and ok4)
+
+            snap_wa_p1 = dt_svc.create_snapshot("tenant_A", workspace_id="ws_A", identity=id_wa_p1)
+            self.assertEqual([e.entity_id for e in snap_wa_p1.entities], ["m_wa_p1"])
+            ok_s, _, scen_wa = dt_svc.create_scenario(
+                "tenant_A", snap_wa_p1.snapshot_id, "WS A Scenario",
+                overrides=[{"entity_id": "m_wa_p1", "property_name": "temp", "value": 99}],
+                workspace_id="ws_A", identity=id_wa_p1,
+            )
+            self.assertTrue(ok_s)
+
+            # Same-tenant, different-workspace reads & writes denied
+            self.assertIsNone(dt_svc.get_twin_entity("tenant_A", "m_wa_p1", workspace_id="ws_B", identity=id_wb_p1))
+            self.assertEqual(dt_svc.get_state_history("tenant_A", "m_wa_p1", workspace_id="ws_B", identity=id_wb_p1), [])
+            self.assertIsNone(dt_svc.get_state_at_time("tenant_A", "m_wa_p1", "2099-01-01T00:00:00Z", workspace_id="ws_B", identity=id_wb_p1))
+            self.assertIsNone(dt_svc.get_snapshot("tenant_A", snap_wa_p1.snapshot_id, workspace_id="ws_B", identity=id_wb_p1))
+            self.assertIsNone(dt_svc.get_scenario("tenant_A", scen_wa.scenario_id, workspace_id="ws_B", identity=id_wb_p1))
+            with self.assertRaises(PermissionError):
+                dt_svc.get_entity_context("tenant_A", "m_wa_p1", workspace_id="ws_B", identity=id_wb_p1)
+            with self.assertRaises(PermissionError):
+                dt_svc.ingest_state("tenant_A", "m_wa_p1", [{"property_name": "temp", "value": 1}], workspace_id="ws_B", identity=id_wb_p1)
+            with self.assertRaises(PermissionError):
+                dt_svc.create_snapshot("tenant_A", workspace_id="ws_B", entity_ids=["m_wa_p1"], identity=id_wb_p1)
+            ok_xws, _, _ = dt_svc.create_scenario("tenant_A", snap_wa_p1.snapshot_id, "Cross WS", workspace_id="ws_B", identity=id_wb_p1)
+            self.assertFalse(ok_xws)
+            ok_cmp, _, _ = dt_svc.compare_states("tenant_A", "snapshot", snap_wa_p1.snapshot_id, "entity", "m_wb_p1", workspace_id="ws_B", identity=id_wb_p1)
+            self.assertFalse(ok_cmp)
+
+            # Repo direct workspace isolation on versions & snapshots
+            self.assertEqual(dt_repo.get_state_history("tenant_A", "m_wa_p1", workspace_id="ws_B"), [])
+            self.assertIsNone(dt_repo.get_state_at_time("tenant_A", "m_wa_p1", "2099-01-01T00:00:00Z", workspace_id="ws_B"))
+            self.assertEqual(dt_repo.get_current_version("tenant_A", "m_wa_p1", workspace_id="ws_B"), 0)
+            with self.assertRaises(PermissionError):
+                dt_repo.insert_state_version("v_bad", t1.twin_id, "m_wa_p1", "tenant_A", 99, "[]", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", "OBSERVED", "NONE", workspace_id="ws_B")
+
+            # Cross-tenant remains denied
+            self.assertIsNone(dt_svc.get_twin_entity("tenant_B", "m_wa_p1", workspace_id="ws_B", identity=id_tb_p1))
+            self.assertIsNone(dt_svc.get_snapshot("tenant_B", snap_wa_p1.snapshot_id, workspace_id="ws_B", identity=id_tb_p1))
+            self.assertIsNone(dt_svc.get_scenario("tenant_B", scen_wa.scenario_id, workspace_id="ws_B", identity=id_tb_p1))
+
+            # Plant scope isolation + client-supplied plant spoof ignored
+            with self.assertRaises(PermissionError):
+                dt_svc.get_twin_entity("tenant_A", "m_wa_p2", workspace_id="ws_A", identity=id_wa_p1)
+            with self.assertRaises(PermissionError):
+                dt_svc.get_state_history("tenant_A", "m_wa_p2", workspace_id="ws_A", identity=id_wa_p1)
+            with self.assertRaises(PermissionError):
+                dt_svc.get_entity_context("tenant_A", "m_wa_p2", workspace_id="ws_A", identity=id_wa_p1)
+            with self.assertRaises(PermissionError):
+                dt_svc.ingest_state(
+                    "tenant_A", "m_wa_p2", [{"property_name": "temp", "value": 12}],
+                    metadata={"plant_id": "plant_1"}, workspace_id="ws_A", identity=id_wa_p1,
+                )
+            with self.assertRaises(PermissionError):
+                dt_svc.create_snapshot("tenant_A", workspace_id="ws_A", entity_ids=["m_wa_p2"], identity=id_wa_p1)
+            with self.assertRaises(PermissionError):
+                dt_svc.create_scenario(
+                    "tenant_A", snap_wa_p1.snapshot_id, "Bad Plant Override",
+                    overrides=[{"entity_id": "m_wa_p2", "property_name": "temp", "value": 1}],
+                    workspace_id="ws_A", identity=id_wa_p1,
+                )
+
+            # KG context excludes unauthorized-plant and cross-workspace neighbors
+            ctx = dt_svc.get_entity_context("tenant_A", "m_wa_p1", workspace_id="ws_A", identity=id_wa_p1)
+            self.assertNotIn("error", ctx)
+            nb_ids = [n.entity_id if hasattr(n, "entity_id") else n.get("entity_id") for n in ctx["neighbors"]]
+            self.assertNotIn("m_wa_p2", nb_ids)
+            self.assertNotIn("m_wb_p1", nb_ids)
+
+            # Missing plant scope, empty workspace, inactive identity, missing identity fail closed
+            for bad_kwargs in (
+                {"tenant_id": "tenant_A", "entity_id": "m_wa_p1", "workspace_id": "ws_A", "identity": id_no_plant},
+                {"tenant_id": "tenant_A", "entity_id": "m_wa_p1", "workspace_id": "ws_A", "identity": id_pending},
+                {"tenant_id": "tenant_A", "entity_id": "m_wa_p1", "workspace_id": "ws_A", "identity": None},
+                {"tenant_id": "tenant_A", "entity_id": "m_wa_p1", "workspace_id": "", "identity": id_wa_p1},
+            ):
+                with self.assertRaises(PermissionError):
+                    dt_svc.get_twin_entity(**bad_kwargs)
+            with self.assertRaises(PermissionError):
+                dt_svc.create_snapshot("tenant_A", workspace_id="ws_A", identity=id_no_plant)
+            with self.assertRaises(PermissionError):
+                dt_svc.validate_consistency("tenant_A", workspace_id="ws_A", identity=id_no_plant)
+
+            # Aggregate consistency validation only traverses authorized plant/workspace
+            report = dt_svc.validate_consistency("tenant_A", workspace_id="ws_A", identity=id_wa_p1)
+            issue_eids = {iss.entity_id for iss in report.issues}
+            self.assertNotIn("m_wa_p2", issue_eids)
+            self.assertNotIn("m_wb_p1", issue_eids)
+
+            # Confirm t2 state was never mutated by unauthorized writes
+            self.assertEqual(dt_svc.get_twin_entity("tenant_A", "m_wa_p2", workspace_id="ws_A", identity=id_wa_p2).properties[0].value, 90)
+
+    def test_digital_twin_and_policy_api_workspace_and_plant_isolation(self):
+        try:
+            from api import digital_twin_routes as dt_routes
+        except ModuleNotFoundError:
+            from backend.api import digital_twin_routes as dt_routes
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, onto_svc, _, dt_svc, EntityType, _ = self._build_dt_stack(tmpdir)
+            sys_wa = Identity(user_id="sys", tenant_id="tenant_A", workspace_id="ws_A", roles=["SYSTEM"], assigned_plants=["plant_1"], status="ACTIVE")
+            onto_svc.create_entity(identity=sys_wa, entity_id="api_m1", entity_type=EntityType.MACHINE, canonical_name="API M1", display_name="API M1", workspace_id="ws_A", plant_id="plant_1")
+
+            client = TestClient(app)
+            with patch.multiple(
+                auth_mod,
+                IS_PRODUCTION=True,
+                SAGE_AUTH_ENABLED=True,
+                SAGE_AUTH_PROVIDER="jwt",
+                SAGE_SECRET_KEY=TEST_SECRET,
+                SAGE_AUTH_ISSUER=TEST_ISSUER,
+                SAGE_AUTH_AUDIENCE=TEST_AUDIENCE,
+                SAGE_JWT_ALGORITHMS=["HS256"],
+            ), patch.object(dt_routes, "digital_twin_service", dt_svc):
+                tok_wa_p1 = _make_jwt({"tenant_id": "tenant_A", "workspace_id": "ws_A", "roles": ["PLANT_MANAGER"], "assigned_plants": ["plant_1"]})
+                tok_wb_p1 = _make_jwt({"tenant_id": "tenant_A", "workspace_id": "ws_B", "roles": ["PLANT_MANAGER"], "assigned_plants": ["plant_1"]})
+                tok_wa_p2 = _make_jwt({"tenant_id": "tenant_A", "workspace_id": "ws_A", "roles": ["PLANT_MANAGER"], "assigned_plants": ["plant_2"]})
+                tok_wa_np = _make_jwt({"tenant_id": "tenant_A", "workspace_id": "ws_A", "roles": ["PLANT_MANAGER"], "assigned_plants": []})
+
+                # Authorized flow
+                r_ing = client.post(
+                    "/api/v3/digital-twin/state/ingest",
+                    headers={"Authorization": f"Bearer {tok_wa_p1}"},
+                    json={"entity_id": "api_m1", "properties": [{"property_name": "temp", "value": 75.0, "value_type": "FLOAT"}]},
+                )
+                self.assertEqual(r_ing.status_code, 200, r_ing.text)
+                self.assertEqual(client.get("/api/v3/digital-twin/entities/api_m1", headers={"Authorization": f"Bearer {tok_wa_p1}"}).status_code, 200)
+                r_snap = client.post("/api/v3/digital-twin/snapshot", headers={"Authorization": f"Bearer {tok_wa_p1}"}, json={})
+                self.assertEqual(r_snap.status_code, 200)
+                snap_id = r_snap.json()["data"]["snapshot_id"]
+
+                # Same-tenant, different-workspace denied
+                self.assertEqual(client.get("/api/v3/digital-twin/entities/api_m1", headers={"Authorization": f"Bearer {tok_wb_p1}"}).status_code, 404)
+                self.assertEqual(client.get(f"/api/v3/digital-twin/snapshot/{snap_id}", headers={"Authorization": f"Bearer {tok_wb_p1}"}).status_code, 404)
+                self.assertEqual(
+                    client.post(
+                        "/api/v3/digital-twin/state/ingest",
+                        headers={"Authorization": f"Bearer {tok_wb_p1}"},
+                        json={"entity_id": "api_m1", "properties": [{"property_name": "temp", "value": 1.0}]},
+                    ).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    client.post(
+                        "/api/v3/digital-twin/scenarios",
+                        headers={"Authorization": f"Bearer {tok_wb_p1}"},
+                        json={"base_snapshot_id": snap_id, "name": "Cross WS"},
+                    ).status_code,
+                    400,
+                )
+
+                # Unauthorized plant (including client-spoofed metadata.plant_id) denied
+                self.assertEqual(client.get("/api/v3/digital-twin/entities/api_m1", headers={"Authorization": f"Bearer {tok_wa_p2}"}).status_code, 403)
+                self.assertEqual(
+                    client.post(
+                        "/api/v3/digital-twin/state/ingest",
+                        headers={"Authorization": f"Bearer {tok_wa_p2}"},
+                        json={"entity_id": "api_m1", "properties": [{"property_name": "temp", "value": 1.0}], "metadata": {"plant_id": "plant_2"}},
+                    ).status_code,
+                    403,
+                )
+
+                # Missing plant scope fails closed on aggregate ops
+                self.assertEqual(client.post("/api/v3/digital-twin/snapshot", headers={"Authorization": f"Bearer {tok_wa_np}"}, json={}).status_code, 403)
+                self.assertEqual(client.post("/api/v3/digital-twin/validate", headers={"Authorization": f"Bearer {tok_wa_np}"}).status_code, 403)
+
+                # Policy API workspace isolation using an isolated temp PolicyStore
+                try:
+                    from api import policy_routes as pol_routes
+                    from services.policy_service import PolicyService
+                except ModuleNotFoundError:
+                    from backend.api import policy_routes as pol_routes
+                    from backend.services.policy_service import PolicyService
+
+                iso_pol_svc = PolicyService(store=PolicyStore(db_path=os.path.join(tmpdir, "pol_api.sqlite")))
+                sec_wa = _make_jwt({"tenant_id": "tenant_A", "workspace_id": "ws_A", "roles": ["SECURITY_ADMIN"], "assigned_plants": ["plant_1"]})
+                sec_wb = _make_jwt({"tenant_id": "tenant_A", "workspace_id": "ws_B", "roles": ["SECURITY_ADMIN"], "assigned_plants": ["plant_1"]})
+                pol_payload = self._make_policy("POL-API-WS-CL", "1.0", {"tenant_id": "tenant_A", "workspace_id": "ws_A"}).model_dump()
+                with patch.object(pol_routes, "policy_service", iso_pol_svc):
+                    self.assertEqual(client.post("/api/v3/policies", headers={"Authorization": f"Bearer {sec_wa}"}, json=pol_payload).status_code, 201)
+                    self.assertEqual(client.get("/api/v3/policies/POL-API-WS-CL", headers={"Authorization": f"Bearer {sec_wb}"}).status_code, 404)
+                    self.assertEqual(client.post("/api/v3/policies/POL-API-WS-CL/disable", headers={"Authorization": f"Bearer {sec_wb}"}).status_code, 404)
+                    self.assertEqual(client.post("/api/v3/policies", headers={"Authorization": f"Bearer {sec_wb}"}, json=pol_payload).status_code, 403)
+                    collide_wb = self._make_policy("POL-API-WS-CL", "1.0", {"tenant_id": "tenant_A", "workspace_id": "ws_B"}).model_dump()
+                    self.assertEqual(client.post("/api/v3/policies", headers={"Authorization": f"Bearer {sec_wb}"}, json=collide_wb).status_code, 403)
 
 
 if __name__ == "__main__":

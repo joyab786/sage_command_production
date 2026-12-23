@@ -2,7 +2,8 @@
 """
 SageCommand V3 — Digital Twin Repository (Prompt 13)
 SQLite-backed persistence for Digital Twin state, versioning, snapshots, and scenarios.
-All queries are partitioned by tenant_id for strict tenant isolation.
+All queries and writes are strictly partitioned by tenant_id and workspace_id,
+with atomic BEGIN IMMEDIATE transactions for multi-process isolation.
 
 Cardinal Invariant:
 The repository is a pure data-access layer. It never performs physical actuation,
@@ -39,8 +40,36 @@ class DigitalTwinRepository:
         conn = sqlite3.connect(self._db_path, timeout=15.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=15000")
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
+
+    def _get_tx_connection(self) -> sqlite3.Connection:
+        """Returns an autocommit-mode connection for explicit BEGIN IMMEDIATE transactions."""
+        conn = sqlite3.connect(self._db_path, timeout=15.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=15000")
+        conn.execute("PRAGMA foreign_keys=ON")
+        return conn
+
+    @staticmethod
+    def _require_scope(tenant_id: str, workspace_id: str, op_name: str) -> Tuple[str, str]:
+        norm_tenant = (tenant_id or "").strip() if isinstance(tenant_id, str) else ""
+        norm_ws = (workspace_id or "").strip() if isinstance(workspace_id, str) else ""
+        if not norm_tenant:
+            raise ValueError(f"Non-empty tenant_id is required for {op_name}().")
+        if not norm_ws:
+            raise ValueError(f"Non-empty workspace_id is required for {op_name}().")
+        return norm_tenant, norm_ws
+
+    @staticmethod
+    def _normalize_scope(tenant_id: str, workspace_id: str) -> Optional[Tuple[str, str]]:
+        norm_tenant = (tenant_id or "").strip() if isinstance(tenant_id, str) else ""
+        norm_ws = (workspace_id or "").strip() if isinstance(workspace_id, str) else ""
+        if not norm_tenant or not norm_ws:
+            return None
+        return norm_tenant, norm_ws
 
     def _init_db(self):
         with self._lock:
@@ -205,29 +234,44 @@ class DigitalTwinRepository:
         conflict_state: str,
         metadata: Dict[str, Any],
         properties: List[Dict[str, Any]],
+        version_record: Optional[Dict[str, Any]] = None,
     ) -> None:
-        norm_tenant = (tenant_id or "").strip()
-        if not norm_tenant:
-            raise ValueError("Non-empty tenant_id is required for upsert_twin_state().")
-        with self._lock:
-            conn = self._get_connection()
-            try:
-                existing_owner = conn.execute(
-                    "SELECT tenant_id FROM twin_states WHERE twin_id = ?",
-                    (twin_id,)
-                ).fetchone()
-                if existing_owner and existing_owner["tenant_id"] != norm_tenant:
-                    raise PermissionError(
-                        f"Cannot overwrite twin state '{twin_id}' owned by another tenant."
-                    )
+        norm_tenant, norm_ws = self._require_scope(tenant_id, workspace_id, "upsert_twin_state")
+        norm_twin_id = (twin_id or "").strip() if isinstance(twin_id, str) else ""
+        norm_entity_id = (entity_id or "").strip() if isinstance(entity_id, str) else ""
+        if not norm_twin_id or not norm_entity_id:
+            raise ValueError("Non-empty twin_id and entity_id are required for upsert_twin_state().")
 
-                conn.execute("""
+        with self._lock:
+            conn = self._get_tx_connection()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                existing_owner = conn.execute(
+                    "SELECT tenant_id, workspace_id, entity_id FROM twin_states WHERE twin_id = ?",
+                    (norm_twin_id,)
+                ).fetchone()
+                if existing_owner:
+                    if existing_owner["tenant_id"] != norm_tenant:
+                        raise PermissionError(
+                            f"Cannot overwrite twin state '{norm_twin_id}' owned by another tenant."
+                        )
+                    if existing_owner["workspace_id"] != norm_ws:
+                        raise PermissionError(
+                            f"Cannot overwrite twin state '{norm_twin_id}' owned by another workspace."
+                        )
+                    if existing_owner["entity_id"] != norm_entity_id:
+                        raise PermissionError(
+                            f"Cannot reassign twin state '{norm_twin_id}' to a different entity."
+                        )
+
+                cur = conn.execute("""
                     INSERT INTO twin_states
                         (twin_id, entity_id, tenant_id, workspace_id, plant_id,
                          entity_type, state_version, observed_at, effective_at,
                          recorded_at, freshness, conflict_state, metadata)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(twin_id) DO UPDATE SET
+                        plant_id = excluded.plant_id,
                         state_version = excluded.state_version,
                         observed_at = excluded.observed_at,
                         effective_at = excluded.effective_at,
@@ -236,15 +280,23 @@ class DigitalTwinRepository:
                         conflict_state = excluded.conflict_state,
                         metadata = excluded.metadata
                     WHERE twin_states.tenant_id = excluded.tenant_id
+                      AND twin_states.workspace_id = excluded.workspace_id
+                      AND twin_states.entity_id = excluded.entity_id
                 """, (
-                    twin_id, entity_id, norm_tenant, workspace_id, plant_id,
+                    norm_twin_id, norm_entity_id, norm_tenant, norm_ws, plant_id,
                     entity_type, state_version, observed_at, effective_at,
                     recorded_at, freshness, conflict_state, json.dumps(metadata)
                 ))
+                if cur.rowcount != 1:
+                    raise PermissionError(
+                        f"Atomic ownership verification failed for twin state '{norm_twin_id}'."
+                    )
 
-                # Replace current properties
-                conn.execute("DELETE FROM twin_state_properties WHERE twin_id = ? AND tenant_id = ?",
-                             (twin_id, norm_tenant))
+                # Replace current properties only after ownership write succeeds
+                conn.execute(
+                    "DELETE FROM twin_state_properties WHERE twin_id = ? AND tenant_id = ?",
+                    (norm_twin_id, norm_tenant)
+                )
                 for prop in properties:
                     conn.execute("""
                         INSERT INTO twin_state_properties
@@ -253,7 +305,7 @@ class DigitalTwinRepository:
                              observed_at, effective_at, recorded_at, metadata)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, (
-                        twin_id, tenant_id,
+                        norm_twin_id, norm_tenant,
                         prop.get("property_name", ""),
                         prop.get("value_type", "STRING"),
                         json.dumps(prop.get("value")) if not isinstance(prop.get("value"), str) else prop.get("value"),
@@ -267,19 +319,47 @@ class DigitalTwinRepository:
                         prop.get("recorded_at", recorded_at),
                         json.dumps(prop.get("metadata", {})),
                     ))
-                conn.commit()
+
+                if version_record is not None:
+                    conn.execute("""
+                        INSERT INTO twin_state_versions
+                            (version_id, twin_id, entity_id, tenant_id, state_version,
+                             properties_json, effective_at, recorded_at, classification, conflict_state)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        version_record["version_id"],
+                        norm_twin_id,
+                        norm_entity_id,
+                        norm_tenant,
+                        version_record["state_version"],
+                        version_record["properties_json"],
+                        version_record["effective_at"],
+                        version_record["recorded_at"],
+                        version_record["classification"],
+                        version_record["conflict_state"],
+                    ))
+
+                conn.execute("COMMIT")
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
             finally:
                 conn.close()
 
-    def get_twin_state(self, tenant_id: str, entity_id: str) -> Optional[Dict[str, Any]]:
-        if not tenant_id or not tenant_id.strip():
+    def get_twin_state(self, tenant_id: str, entity_id: str, workspace_id: str = "") -> Optional[Dict[str, Any]]:
+        scope = self._normalize_scope(tenant_id, workspace_id)
+        if not scope:
             return None
+        norm_tenant, norm_ws = scope
         with self._lock:
             conn = self._get_connection()
             try:
                 row = conn.execute(
-                    "SELECT * FROM twin_states WHERE tenant_id = ? AND entity_id = ?",
-                    (tenant_id, entity_id)
+                    "SELECT * FROM twin_states WHERE tenant_id = ? AND workspace_id = ? AND entity_id = ?",
+                    (norm_tenant, norm_ws, entity_id)
                 ).fetchone()
                 if not row:
                     return None
@@ -288,22 +368,42 @@ class DigitalTwinRepository:
 
                 props = conn.execute(
                     "SELECT * FROM twin_state_properties WHERE twin_id = ? AND tenant_id = ?",
-                    (twin["twin_id"], tenant_id)
+                    (twin["twin_id"], norm_tenant)
                 ).fetchall()
                 twin["properties"] = [self._parse_property(dict(p)) for p in props]
                 return twin
             finally:
                 conn.close()
 
-    def list_twin_states(self, tenant_id: str, entity_type: Optional[str] = None,
-                         limit: int = 100, offset: int = 0) -> Tuple[List[Dict[str, Any]], int]:
-        if not tenant_id or not tenant_id.strip():
+    def list_twin_states(
+        self,
+        tenant_id: str,
+        entity_type: Optional[str] = None,
+        limit: int = 100,
+        offset: int = 0,
+        workspace_id: str = "",
+        allowed_plants: Optional[List[str]] = None,
+        include_all_plants: bool = False,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        scope = self._normalize_scope(tenant_id, workspace_id)
+        if not scope:
             return [], 0
+        norm_tenant, norm_ws = scope
+
+        # Fail-closed plant scoping for aggregate listings
+        clean_plants = [p.strip() for p in (allowed_plants or []) if isinstance(p, str) and p.strip()]
+        if not include_all_plants and not clean_plants:
+            return [], 0
+
         with self._lock:
             conn = self._get_connection()
             try:
-                base_where = "WHERE tenant_id = ?"
-                params: list = [tenant_id]
+                base_where = "WHERE tenant_id = ? AND workspace_id = ?"
+                params: list = [norm_tenant, norm_ws]
+                if not include_all_plants:
+                    placeholders = ",".join("?" for _ in clean_plants)
+                    base_where += f" AND plant_id IN ({placeholders})"
+                    params.extend(clean_plants)
                 if entity_type:
                     base_where += " AND entity_type = ?"
                     params.append(entity_type)
@@ -323,7 +423,7 @@ class DigitalTwinRepository:
                     twin["metadata"] = json.loads(twin.get("metadata", "{}"))
                     props = conn.execute(
                         "SELECT * FROM twin_state_properties WHERE twin_id = ? AND tenant_id = ?",
-                        (twin["twin_id"], tenant_id)
+                        (twin["twin_id"], norm_tenant)
                     ).fetchall()
                     twin["properties"] = [self._parse_property(dict(p)) for p in props]
                     results.append(twin)
@@ -338,71 +438,99 @@ class DigitalTwinRepository:
     def insert_state_version(
         self, version_id: str, twin_id: str, entity_id: str, tenant_id: str,
         state_version: int, properties_json: str, effective_at: str,
-        recorded_at: str, classification: str, conflict_state: str
+        recorded_at: str, classification: str, conflict_state: str,
+        workspace_id: str = "",
     ) -> None:
-        if not tenant_id or not tenant_id.strip():
-            raise ValueError("Non-empty tenant_id is required for insert_state_version().")
+        norm_tenant, norm_ws = self._require_scope(tenant_id, workspace_id, "insert_state_version")
         with self._lock:
-            conn = self._get_connection()
+            conn = self._get_tx_connection()
             try:
+                conn.execute("BEGIN IMMEDIATE")
+                parent = conn.execute(
+                    "SELECT tenant_id, workspace_id, entity_id FROM twin_states WHERE twin_id = ?",
+                    (twin_id,)
+                ).fetchone()
+                if not parent or parent["tenant_id"] != norm_tenant or parent["workspace_id"] != norm_ws or parent["entity_id"] != entity_id:
+                    raise PermissionError(
+                        f"Twin state '{twin_id}' is not accessible in tenant/workspace scope."
+                    )
                 conn.execute("""
                     INSERT INTO twin_state_versions
                         (version_id, twin_id, entity_id, tenant_id, state_version,
                          properties_json, effective_at, recorded_at, classification, conflict_state)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (version_id, twin_id, entity_id, tenant_id, state_version,
+                """, (version_id, twin_id, entity_id, norm_tenant, state_version,
                       properties_json, effective_at, recorded_at, classification, conflict_state))
-                conn.commit()
+                conn.execute("COMMIT")
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
             finally:
                 conn.close()
 
     def get_state_history(self, tenant_id: str, entity_id: str,
-                          limit: int = 200) -> List[Dict[str, Any]]:
-        if not tenant_id or not tenant_id.strip():
+                          limit: int = 200, workspace_id: str = "") -> List[Dict[str, Any]]:
+        scope = self._normalize_scope(tenant_id, workspace_id)
+        if not scope:
             return []
+        norm_tenant, norm_ws = scope
         with self._lock:
             conn = self._get_connection()
             try:
                 rows = conn.execute("""
-                    SELECT * FROM twin_state_versions
-                    WHERE tenant_id = ? AND entity_id = ?
-                    ORDER BY state_version DESC
+                    SELECT v.* FROM twin_state_versions v
+                    INNER JOIN twin_states t ON v.twin_id = t.twin_id
+                    WHERE v.tenant_id = ? AND v.entity_id = ?
+                      AND t.tenant_id = ? AND t.workspace_id = ?
+                    ORDER BY v.state_version DESC
                     LIMIT ?
-                """, (tenant_id, entity_id, limit)).fetchall()
+                """, (norm_tenant, entity_id, norm_tenant, norm_ws, limit)).fetchall()
                 return [self._parse_version(dict(r)) for r in rows]
             finally:
                 conn.close()
 
     def get_state_at_time(self, tenant_id: str, entity_id: str,
-                          timestamp: str) -> Optional[Dict[str, Any]]:
+                          timestamp: str, workspace_id: str = "") -> Optional[Dict[str, Any]]:
         """Get the latest state version where effective_at <= timestamp."""
-        if not tenant_id or not tenant_id.strip():
+        scope = self._normalize_scope(tenant_id, workspace_id)
+        if not scope:
             return None
+        norm_tenant, norm_ws = scope
         with self._lock:
             conn = self._get_connection()
             try:
                 row = conn.execute("""
-                    SELECT * FROM twin_state_versions
-                    WHERE tenant_id = ? AND entity_id = ? AND effective_at <= ?
-                    ORDER BY state_version DESC
+                    SELECT v.* FROM twin_state_versions v
+                    INNER JOIN twin_states t ON v.twin_id = t.twin_id
+                    WHERE v.tenant_id = ? AND v.entity_id = ?
+                      AND t.tenant_id = ? AND t.workspace_id = ?
+                      AND v.effective_at <= ?
+                    ORDER BY v.state_version DESC
                     LIMIT 1
-                """, (tenant_id, entity_id, timestamp)).fetchone()
+                """, (norm_tenant, entity_id, norm_tenant, norm_ws, timestamp)).fetchone()
                 if not row:
                     return None
                 return self._parse_version(dict(row))
             finally:
                 conn.close()
 
-    def get_current_version(self, tenant_id: str, entity_id: str) -> int:
-        if not tenant_id or not tenant_id.strip():
+    def get_current_version(self, tenant_id: str, entity_id: str, workspace_id: str = "") -> int:
+        scope = self._normalize_scope(tenant_id, workspace_id)
+        if not scope:
             return 0
+        norm_tenant, norm_ws = scope
         with self._lock:
             conn = self._get_connection()
             try:
-                row = conn.execute(
-                    "SELECT MAX(state_version) FROM twin_state_versions WHERE tenant_id = ? AND entity_id = ?",
-                    (tenant_id, entity_id)
-                ).fetchone()
+                row = conn.execute("""
+                    SELECT MAX(v.state_version) FROM twin_state_versions v
+                    INNER JOIN twin_states t ON v.twin_id = t.twin_id
+                    WHERE v.tenant_id = ? AND v.entity_id = ?
+                      AND t.tenant_id = ? AND t.workspace_id = ?
+                """, (norm_tenant, entity_id, norm_tenant, norm_ws)).fetchone()
                 return row[0] if row and row[0] else 0
             finally:
                 conn.close()
@@ -417,17 +545,27 @@ class DigitalTwinRepository:
         created_at: str, created_by: str, description: Optional[str],
         metadata: Dict[str, Any], entries: List[Dict[str, Any]]
     ) -> None:
-        if not tenant_id or not tenant_id.strip():
-            raise ValueError("Non-empty tenant_id is required for create_snapshot().")
+        norm_tenant, norm_ws = self._require_scope(tenant_id, workspace_id, "create_snapshot")
         with self._lock:
-            conn = self._get_connection()
+            conn = self._get_tx_connection()
             try:
+                conn.execute("BEGIN IMMEDIATE")
+                for entry in entries:
+                    owner = conn.execute(
+                        "SELECT tenant_id, workspace_id FROM twin_states WHERE tenant_id = ? AND workspace_id = ? AND entity_id = ?",
+                        (norm_tenant, norm_ws, entry["entity_id"])
+                    ).fetchone()
+                    if not owner:
+                        raise PermissionError(
+                            f"Entity '{entry['entity_id']}' is not accessible in tenant/workspace scope."
+                        )
+
                 conn.execute("""
                     INSERT INTO twin_snapshots
                         (snapshot_id, tenant_id, workspace_id, plant_id, snapshot_timestamp,
                          entity_count, created_at, created_by, description, metadata)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (snapshot_id, tenant_id, workspace_id, plant_id, snapshot_timestamp,
+                """, (snapshot_id, norm_tenant, norm_ws, plant_id, snapshot_timestamp,
                       entity_count, created_at, created_by, description, json.dumps(metadata)))
 
                 for entry in entries:
@@ -437,25 +575,33 @@ class DigitalTwinRepository:
                              properties_json, observed_at, effective_at, freshness, conflict_state)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, (
-                        snapshot_id, tenant_id,
+                        snapshot_id, norm_tenant,
                         entry["entity_id"], entry["entity_type"], entry.get("state_version"),
                         json.dumps(entry.get("properties", [])),
                         entry.get("observed_at"), entry.get("effective_at"),
                         entry.get("freshness", "UNKNOWN"), entry.get("conflict_state", "NONE"),
                     ))
-                conn.commit()
+                conn.execute("COMMIT")
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
             finally:
                 conn.close()
 
-    def get_snapshot(self, tenant_id: str, snapshot_id: str) -> Optional[Dict[str, Any]]:
-        if not tenant_id or not tenant_id.strip():
+    def get_snapshot(self, tenant_id: str, snapshot_id: str, workspace_id: str = "") -> Optional[Dict[str, Any]]:
+        scope = self._normalize_scope(tenant_id, workspace_id)
+        if not scope:
             return None
+        norm_tenant, norm_ws = scope
         with self._lock:
             conn = self._get_connection()
             try:
                 row = conn.execute(
-                    "SELECT * FROM twin_snapshots WHERE tenant_id = ? AND snapshot_id = ?",
-                    (tenant_id, snapshot_id)
+                    "SELECT * FROM twin_snapshots WHERE tenant_id = ? AND workspace_id = ? AND snapshot_id = ?",
+                    (norm_tenant, norm_ws, snapshot_id)
                 ).fetchone()
                 if not row:
                     return None
@@ -464,7 +610,7 @@ class DigitalTwinRepository:
 
                 entries = conn.execute(
                     "SELECT * FROM twin_snapshot_entries WHERE snapshot_id = ? AND tenant_id = ?",
-                    (snapshot_id, tenant_id)
+                    (snapshot_id, norm_tenant)
                 ).fetchall()
                 snap["entries"] = [self._parse_snapshot_entry(dict(e)) for e in entries]
                 return snap
@@ -481,18 +627,18 @@ class DigitalTwinRepository:
         created_at: str, created_by: str, metadata: Dict[str, Any],
         overrides: List[Dict[str, Any]]
     ) -> None:
-        if not tenant_id or not tenant_id.strip():
-            raise ValueError("Non-empty tenant_id is required for create_scenario().")
+        norm_tenant, norm_ws = self._require_scope(tenant_id, workspace_id, "create_scenario")
         with self._lock:
-            conn = self._get_connection()
+            conn = self._get_tx_connection()
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 base_snap = conn.execute(
-                    "SELECT tenant_id FROM twin_snapshots WHERE snapshot_id = ?",
+                    "SELECT tenant_id, workspace_id FROM twin_snapshots WHERE snapshot_id = ?",
                     (base_snapshot_id,)
                 ).fetchone()
-                if not base_snap or base_snap["tenant_id"] != tenant_id:
+                if not base_snap or base_snap["tenant_id"] != norm_tenant or base_snap["workspace_id"] != norm_ws:
                     raise PermissionError(
-                        f"Base snapshot '{base_snapshot_id}' is not accessible in tenant scope."
+                        f"Base snapshot '{base_snapshot_id}' is not accessible in tenant/workspace scope."
                     )
 
                 conn.execute("""
@@ -500,7 +646,7 @@ class DigitalTwinRepository:
                         (scenario_id, tenant_id, workspace_id, base_snapshot_id,
                          name, description, created_at, created_by, metadata)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (scenario_id, tenant_id, workspace_id, base_snapshot_id,
+                """, (scenario_id, norm_tenant, norm_ws, base_snapshot_id,
                       name, description, created_at, created_by, json.dumps(metadata)))
 
                 for ovr in overrides:
@@ -509,25 +655,33 @@ class DigitalTwinRepository:
                             (scenario_id, tenant_id, entity_id, property_name, value_type, value, unit)
                         VALUES (?, ?, ?, ?, ?, ?, ?)
                     """, (
-                        scenario_id, tenant_id,
+                        scenario_id, norm_tenant,
                         ovr["entity_id"], ovr["property_name"],
                         ovr.get("value_type", "STRING"),
                         json.dumps(ovr["value"]) if not isinstance(ovr.get("value"), str) else ovr["value"],
                         ovr.get("unit"),
                     ))
-                conn.commit()
+                conn.execute("COMMIT")
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
             finally:
                 conn.close()
 
-    def get_scenario(self, tenant_id: str, scenario_id: str) -> Optional[Dict[str, Any]]:
-        if not tenant_id or not tenant_id.strip():
+    def get_scenario(self, tenant_id: str, scenario_id: str, workspace_id: str = "") -> Optional[Dict[str, Any]]:
+        scope = self._normalize_scope(tenant_id, workspace_id)
+        if not scope:
             return None
+        norm_tenant, norm_ws = scope
         with self._lock:
             conn = self._get_connection()
             try:
                 row = conn.execute(
-                    "SELECT * FROM twin_scenarios WHERE tenant_id = ? AND scenario_id = ?",
-                    (tenant_id, scenario_id)
+                    "SELECT * FROM twin_scenarios WHERE tenant_id = ? AND workspace_id = ? AND scenario_id = ?",
+                    (norm_tenant, norm_ws, scenario_id)
                 ).fetchone()
                 if not row:
                     return None
@@ -536,7 +690,7 @@ class DigitalTwinRepository:
 
                 overrides = conn.execute(
                     "SELECT * FROM twin_scenario_overrides WHERE scenario_id = ? AND tenant_id = ?",
-                    (scenario_id, tenant_id)
+                    (scenario_id, norm_tenant)
                 ).fetchall()
                 scenario["overrides"] = [dict(o) for o in overrides]
                 return scenario
@@ -572,17 +726,33 @@ class DigitalTwinRepository:
             row["properties"] = []
         return row
 
-    def get_all_entity_ids(self, tenant_id: str) -> List[str]:
-        """Get all entity IDs with twin state for a tenant."""
-        if not tenant_id or not tenant_id.strip():
+    def get_all_entity_ids(
+        self,
+        tenant_id: str,
+        workspace_id: str = "",
+        allowed_plants: Optional[List[str]] = None,
+        include_all_plants: bool = False,
+    ) -> List[str]:
+        """Get all entity IDs with twin state in a tenant/workspace and authorized plant scope."""
+        scope = self._normalize_scope(tenant_id, workspace_id)
+        if not scope:
             return []
+        norm_tenant, norm_ws = scope
+
+        clean_plants = [p.strip() for p in (allowed_plants or []) if isinstance(p, str) and p.strip()]
+        if not include_all_plants and not clean_plants:
+            return []
+
         with self._lock:
             conn = self._get_connection()
             try:
-                rows = conn.execute(
-                    "SELECT entity_id FROM twin_states WHERE tenant_id = ?",
-                    (tenant_id,)
-                ).fetchall()
+                sql = "SELECT entity_id FROM twin_states WHERE tenant_id = ? AND workspace_id = ?"
+                params: list = [norm_tenant, norm_ws]
+                if not include_all_plants:
+                    placeholders = ",".join("?" for _ in clean_plants)
+                    sql += f" AND plant_id IN ({placeholders})"
+                    params.extend(clean_plants)
+                rows = conn.execute(sql, params).fetchall()
                 return [r["entity_id"] for r in rows]
             finally:
                 conn.close()

@@ -26,7 +26,7 @@ try:
         SAGE_KG_MAX_TRAVERSAL_DEPTH,
         SAGE_KG_MAX_TRAVERSAL_NODES,
     )
-    from core.auth import Identity
+    from core.auth import Identity, get_authorized_plants, is_plant_authorized
     from data.schemas.ontology_contract import EntityType, EntitySource
     from data.schemas.knowledge_graph_contract import FreshnessState, FactSourceType
     from data.schemas.digital_twin_contract import (
@@ -56,7 +56,7 @@ except ModuleNotFoundError:
         SAGE_KG_MAX_TRAVERSAL_DEPTH,
         SAGE_KG_MAX_TRAVERSAL_NODES,
     )
-    from backend.core.auth import Identity
+    from backend.core.auth import Identity, get_authorized_plants, is_plant_authorized
     from backend.data.schemas.ontology_contract import EntityType, EntitySource
     from backend.data.schemas.knowledge_graph_contract import FreshnessState, FactSourceType
     from backend.data.schemas.digital_twin_contract import (
@@ -102,33 +102,122 @@ class DigitalTwinService:
     # HELPERS
     # =========================================================================
 
-    def _build_identity(self, tenant_id: str, workspace_id: str = "workspace_default") -> Identity:
+    def _build_internal_identity(
+        self,
+        tenant_id: str,
+        workspace_id: str,
+        assigned_plants: Optional[List[str]] = None,
+    ) -> Identity:
+        """Build an explicit, least-privilege internal service identity for ontology/KG reads.
+
+        Never uses an implicit default tenant/workspace scope.
+        """
+        norm_tenant = (tenant_id or "").strip() if isinstance(tenant_id, str) else ""
+        norm_ws = (workspace_id or "").strip() if isinstance(workspace_id, str) else ""
+        if not norm_tenant or not norm_ws:
+            raise ValueError("Explicit non-empty tenant_id and workspace_id are required for internal Digital Twin identity.")
+        clean_plants = [p.strip() for p in (assigned_plants or []) if isinstance(p, str) and p.strip()]
         return Identity(
             user_id="system:digital_twin",
-            tenant_id=tenant_id,
-            workspace_id=workspace_id,
+            tenant_id=norm_tenant,
+            workspace_id=norm_ws,
             roles=["VIEWER"],
             permissions=[],
-            assigned_plants=[],
+            assigned_plants=clean_plants,
             status="ACTIVE",
             authentication_method="internal_service",
             is_server_authoritative=True,
         )
 
+    def _require_auth_scope(
+        self,
+        identity: Optional[Identity],
+        tenant_id: str,
+        workspace_id: str,
+    ) -> Tuple[str, str, bool, List[str]]:
+        """Validate active caller identity and exact tenant/workspace scope. Fail closed."""
+        if identity is None:
+            raise PermissionError("Authenticated identity with explicit tenant, workspace, and plant scope is required.")
+        if (getattr(identity, "status", "") or "").strip().upper() != "ACTIVE":
+            raise PermissionError("Identity is not active.")
+
+        norm_tenant = (tenant_id or "").strip() if isinstance(tenant_id, str) else ""
+        id_tenant = (getattr(identity, "tenant_id", "") or "").strip()
+        if not norm_tenant or not id_tenant or norm_tenant != id_tenant:
+            raise PermissionError("Tenant scope is missing or does not match authenticated identity.")
+
+        norm_ws = (workspace_id or "").strip() if isinstance(workspace_id, str) else ""
+        id_ws = (getattr(identity, "workspace_id", "") or "").strip()
+        if not norm_ws or not id_ws or norm_ws != id_ws:
+            raise PermissionError("Workspace scope is missing or does not match authenticated identity.")
+
+        has_wildcard, allowed_plants = get_authorized_plants(identity)
+        return norm_tenant, norm_ws, has_wildcard, allowed_plants
+
+    @staticmethod
+    def _entity_to_dict(entity: Any) -> Dict[str, Any]:
+        if isinstance(entity, dict):
+            return entity
+        if hasattr(entity, "model_dump"):
+            return entity.model_dump()
+        return entity.dict()
+
+    def _assert_plant_scope(self, identity: Identity, plant_id: Optional[str], entity_id: str) -> None:
+        if not is_plant_authorized(identity, plant_id):
+            raise PermissionError(
+                f"Caller is not authorized for plant scope of entity '{entity_id}'."
+            )
+
+    def _resolve_server_entity_scope(
+        self,
+        tenant_id: str,
+        workspace_id: str,
+        entity_id: str,
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """Resolve (workspace_id, plant_id) for an entity strictly on the server."""
+        twin = self.repo.get_twin_state(tenant_id, entity_id, workspace_id=workspace_id)
+        if twin:
+            return twin.get("workspace_id"), twin.get("plant_id")
+        internal_ident = self._build_internal_identity(tenant_id, workspace_id)
+        entity = self.ontology_svc.get_entity(entity_id=entity_id, identity=internal_ident)
+        if not entity:
+            return None, None
+        entity_dict = self._entity_to_dict(entity)
+        return entity_dict.get("workspace_id"), entity_dict.get("plant_id")
+
     # =========================================================================
     # ENTITY VALIDATION
     # =========================================================================
 
-    def validate_twin_eligibility(self, tenant_id: str, entity_id: str) -> Tuple[bool, Optional[str], Optional[Dict]]:
+    def validate_twin_eligibility(
+        self,
+        tenant_id: str,
+        entity_id: str,
+        workspace_id: str = "",
+        identity: Optional[Identity] = None,
+    ) -> Tuple[bool, Optional[str], Optional[Dict]]:
         """
-        Validate that an entity exists in the ontology and is twin-eligible.
+        Validate that an entity exists in the ontology within caller's tenant/workspace,
+        is twin-eligible, and is within caller's authorized plant scope.
         Returns (is_valid, error_message, entity_dict).
         """
-        entity = self.ontology_svc.get_entity(entity_id=entity_id, identity=self._build_identity(tenant_id))
+        norm_tenant, norm_ws, has_wildcard, allowed_plants = self._require_auth_scope(
+            identity, tenant_id, workspace_id
+        )
+        scoped_plants = ["*"] if has_wildcard else allowed_plants
+        internal_ident = self._build_internal_identity(norm_tenant, norm_ws, assigned_plants=scoped_plants)
+        entity = self.ontology_svc.get_entity(entity_id=entity_id, identity=internal_ident)
         if not entity:
-            return False, f"Entity '{entity_id}' not found in ontology for tenant '{tenant_id}'.", None
+            return False, f"Entity '{entity_id}' not found in ontology for tenant '{norm_tenant}'.", None
 
-        entity_dict = entity if isinstance(entity, dict) else entity.model_dump() if hasattr(entity, 'model_dump') else entity.dict()
+        entity_dict = self._entity_to_dict(entity)
+        entity_ws = (entity_dict.get("workspace_id") or "").strip()
+        if not entity_ws or entity_ws != norm_ws:
+            raise PermissionError(
+                f"Entity '{entity_id}' is not accessible in workspace '{norm_ws}'."
+            )
+
+        self._assert_plant_scope(identity, entity_dict.get("plant_id"), entity_id)
 
         try:
             entity_type = EntityType(entity_dict.get("entity_type", ""))
@@ -156,30 +245,37 @@ class DigitalTwinService:
         effective_at: Optional[str] = None,
         confidence: str = "UNKNOWN",
         metadata: Optional[Dict[str, Any]] = None,
-        workspace_id: str = "workspace_default",
+        workspace_id: str = "",
         actor_id: str = "system",
+        identity: Optional[Identity] = None,
     ) -> Tuple[bool, str, Optional[TwinEntity]]:
         """
         Ingest observed/derived/simulated state into the Digital Twin.
-        Creates version history. Never destroys previous state.
+        Creates version history atomically. Never destroys previous state.
+        Client-supplied plant_id is never trusted for authorization.
         """
+        norm_tenant, norm_ws, _, _ = self._require_auth_scope(identity, tenant_id, workspace_id)
+
         now = datetime.now(timezone.utc).isoformat()
         if not observed_at:
             observed_at = now
         if not effective_at:
             effective_at = now
 
-        # Validate entity eligibility
-        is_valid, error, entity_dict = self.validate_twin_eligibility(tenant_id, entity_id)
+        # Validate entity eligibility, workspace ownership, and server-resolved plant scope
+        is_valid, error, entity_dict = self.validate_twin_eligibility(
+            norm_tenant, entity_id, workspace_id=norm_ws, identity=identity
+        )
         if not is_valid:
             return False, error, None
 
         entity_type = entity_dict["entity_type"]
         plant_id = entity_dict.get("plant_id")
 
-        # Build twin ID deterministically
-        existing = self.repo.get_twin_state(tenant_id, entity_id)
+        # Lookup existing twin strictly within (tenant_id, workspace_id)
+        existing = self.repo.get_twin_state(norm_tenant, entity_id, workspace_id=norm_ws)
         if existing:
+            self._assert_plant_scope(identity, existing.get("plant_id"), entity_id)
             twin_id = existing["twin_id"]
             current_version = existing.get("state_version", 0)
         else:
@@ -218,12 +314,22 @@ class DigitalTwinService:
         # Calculate freshness
         freshness = self._calculate_freshness(observed_at)
 
-        # Persist current state
+        version_record = {
+            "version_id": f"ver_{uuid.uuid4().hex[:12]}",
+            "state_version": new_version,
+            "properties_json": json.dumps(prop_list),
+            "effective_at": effective_at,
+            "recorded_at": now,
+            "classification": classification,
+            "conflict_state": conflict_state,
+        }
+
+        # Persist current state + version history atomically
         self.repo.upsert_twin_state(
             twin_id=twin_id,
             entity_id=entity_id,
-            tenant_id=tenant_id,
-            workspace_id=workspace_id,
+            tenant_id=norm_tenant,
+            workspace_id=norm_ws,
             plant_id=plant_id,
             entity_type=entity_type,
             state_version=new_version,
@@ -234,20 +340,7 @@ class DigitalTwinService:
             conflict_state=conflict_state,
             metadata=metadata or {},
             properties=prop_list,
-        )
-
-        # Preserve version history
-        self.repo.insert_state_version(
-            version_id=f"ver_{uuid.uuid4().hex[:12]}",
-            twin_id=twin_id,
-            entity_id=entity_id,
-            tenant_id=tenant_id,
-            state_version=new_version,
-            properties_json=json.dumps(prop_list),
-            effective_at=effective_at,
-            recorded_at=now,
-            classification=classification,
-            conflict_state=conflict_state,
+            version_record=version_record,
         )
 
         # Build response
@@ -269,8 +362,8 @@ class DigitalTwinService:
         twin = TwinEntity(
             twin_id=twin_id,
             entity_id=entity_id,
-            tenant_id=tenant_id,
-            workspace_id=workspace_id,
+            tenant_id=norm_tenant,
+            workspace_id=norm_ws,
             plant_id=plant_id,
             entity_type=EntityType(entity_type),
             properties=twin_props,
@@ -290,18 +383,37 @@ class DigitalTwinService:
     # STATE RETRIEVAL
     # =========================================================================
 
-    def get_twin_entity(self, tenant_id: str, entity_id: str) -> Optional[TwinEntity]:
-        """Get current twin state for an entity."""
-        data = self.repo.get_twin_state(tenant_id, entity_id)
+    def get_twin_entity(
+        self,
+        tenant_id: str,
+        entity_id: str,
+        workspace_id: str = "",
+        identity: Optional[Identity] = None,
+    ) -> Optional[TwinEntity]:
+        """Get current twin state for an entity within authorized tenant/workspace/plant scope."""
+        norm_tenant, norm_ws, _, _ = self._require_auth_scope(identity, tenant_id, workspace_id)
+        data = self.repo.get_twin_state(norm_tenant, entity_id, workspace_id=norm_ws)
         if not data:
             return None
+        self._assert_plant_scope(identity, data.get("plant_id"), entity_id)
         return self._build_twin_entity(data)
 
-    def get_state_history(self, tenant_id: str, entity_id: str,
-                          limit: int = 200) -> List[TwinStateVersion]:
-        """Get historical state versions for an entity."""
+    def get_state_history(
+        self,
+        tenant_id: str,
+        entity_id: str,
+        limit: int = 200,
+        workspace_id: str = "",
+        identity: Optional[Identity] = None,
+    ) -> List[TwinStateVersion]:
+        """Get historical state versions for an entity within authorized tenant/workspace/plant scope."""
+        norm_tenant, norm_ws, _, _ = self._require_auth_scope(identity, tenant_id, workspace_id)
+        twin = self.repo.get_twin_state(norm_tenant, entity_id, workspace_id=norm_ws)
+        if not twin:
+            return []
+        self._assert_plant_scope(identity, twin.get("plant_id"), entity_id)
         limit = min(limit, SAGE_DT_MAX_HISTORY_RECORDS)
-        versions = self.repo.get_state_history(tenant_id, entity_id, limit)
+        versions = self.repo.get_state_history(norm_tenant, entity_id, limit=limit, workspace_id=norm_ws)
         results = []
         for v in versions:
             results.append(TwinStateVersion(
@@ -318,10 +430,21 @@ class DigitalTwinService:
             ))
         return results
 
-    def get_state_at_time(self, tenant_id: str, entity_id: str,
-                          timestamp: str) -> Optional[TwinStateVersion]:
-        """Reconstruct state at a specific point in time."""
-        data = self.repo.get_state_at_time(tenant_id, entity_id, timestamp)
+    def get_state_at_time(
+        self,
+        tenant_id: str,
+        entity_id: str,
+        timestamp: str,
+        workspace_id: str = "",
+        identity: Optional[Identity] = None,
+    ) -> Optional[TwinStateVersion]:
+        """Reconstruct state at a specific point in time within authorized scope."""
+        norm_tenant, norm_ws, _, _ = self._require_auth_scope(identity, tenant_id, workspace_id)
+        twin = self.repo.get_twin_state(norm_tenant, entity_id, workspace_id=norm_ws)
+        if not twin:
+            return None
+        self._assert_plant_scope(identity, twin.get("plant_id"), entity_id)
+        data = self.repo.get_state_at_time(norm_tenant, entity_id, timestamp, workspace_id=norm_ws)
         if not data:
             return None
         return TwinStateVersion(
@@ -341,20 +464,56 @@ class DigitalTwinService:
     # GRAPH CONTEXT INTEGRATION (READ-ONLY)
     # =========================================================================
 
-    def get_entity_context(self, tenant_id: str, entity_id: str) -> Dict[str, Any]:
+    def get_entity_context(
+        self,
+        tenant_id: str,
+        entity_id: str,
+        workspace_id: str = "",
+        identity: Optional[Identity] = None,
+    ) -> Dict[str, Any]:
         """
         Get relationship context from the Knowledge Graph for a twin entity.
-        Uses bounded traversal. Read-only — never mutates graph or operational state.
+        Uses bounded traversal and strictly enforces workspace and plant scope
+        on both the target entity and returned neighbors. Read-only.
         """
+        norm_tenant, norm_ws, has_wildcard, allowed_plants = self._require_auth_scope(
+            identity, tenant_id, workspace_id
+        )
+        scoped_plants = ["*"] if has_wildcard else allowed_plants
+        internal_ident = self._build_internal_identity(norm_tenant, norm_ws, assigned_plants=scoped_plants)
+
+        root_ent = self.ontology_svc.get_entity(entity_id=entity_id, identity=internal_ident)
+        if not root_ent:
+            raise PermissionError(f"Entity '{entity_id}' is not accessible in current scope.")
+        root_dict = self._entity_to_dict(root_ent)
+        root_ws = (root_dict.get("workspace_id") or "").strip()
+        if not root_ws or root_ws != norm_ws:
+            raise PermissionError(f"Entity '{entity_id}' is not accessible in workspace '{norm_ws}'.")
+        self._assert_plant_scope(identity, root_dict.get("plant_id"), entity_id)
+
         try:
-            neighbors = self.kg_svc.get_neighbors(
+            raw_neighbors = self.kg_svc.get_neighbors(
                 entity_id=entity_id,
-                identity=self._build_identity(tenant_id),
-                max_depth=min(2, SAGE_KG_MAX_TRAVERSAL_DEPTH),
+                identity=internal_ident,
             )
+            filtered_neighbors = []
+            for nb in (raw_neighbors if isinstance(raw_neighbors, list) else []):
+                nb_id = nb.get("entity_id") if isinstance(nb, dict) else getattr(nb, "entity_id", None)
+                if not nb_id:
+                    continue
+                nb_ent = self.ontology_svc.get_entity(entity_id=nb_id, identity=internal_ident)
+                if not nb_ent:
+                    continue
+                nb_dict = self._entity_to_dict(nb_ent)
+                if (nb_dict.get("workspace_id") or "").strip() != norm_ws:
+                    continue
+                if not is_plant_authorized(identity, nb_dict.get("plant_id")):
+                    continue
+                filtered_neighbors.append(nb)
+
             return {
                 "entity_id": entity_id,
-                "neighbors": neighbors if isinstance(neighbors, list) else [],
+                "neighbors": filtered_neighbors,
                 "source": "knowledge_graph",
                 "bounded": True,
             }
@@ -365,7 +524,7 @@ class DigitalTwinService:
                 "neighbors": [],
                 "source": "knowledge_graph",
                 "bounded": True,
-                "error": str(e),
+                "error": "Knowledge graph context retrieval failed.",
             }
 
     # =========================================================================
@@ -375,39 +534,67 @@ class DigitalTwinService:
     def create_snapshot(
         self,
         tenant_id: str,
-        workspace_id: str = "workspace_default",
+        workspace_id: str = "",
         snapshot_timestamp: Optional[str] = None,
         entity_ids: Optional[List[str]] = None,
         description: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
         created_by: str = "system",
+        identity: Optional[Identity] = None,
     ) -> TwinSnapshot:
         """
-        Create an immutable point-in-time snapshot.
+        Create an immutable point-in-time snapshot scoped to tenant, workspace, and
+        authorized plant scope.
         Consistency rule: for each entity, uses latest state WHERE effective_at <= snapshot_timestamp.
         """
+        norm_tenant, norm_ws, has_wildcard, allowed_plants = self._require_auth_scope(
+            identity, tenant_id, workspace_id
+        )
+        if not has_wildcard and not allowed_plants:
+            raise PermissionError("Explicit authorized plant scope is required to create a snapshot.")
+
         now = datetime.now(timezone.utc).isoformat()
         if not snapshot_timestamp:
             snapshot_timestamp = now
 
         snapshot_id = f"snap_{uuid.uuid4().hex[:12]}"
 
-        # Determine which entities to include
-        if entity_ids:
+        # Determine which entities to include (explicit [] stays empty; None is aggregate)
+        if entity_ids is not None:
             target_ids = entity_ids[:SAGE_DT_MAX_SNAPSHOT_ENTITIES]
+            for eid in target_ids:
+                twin = self.repo.get_twin_state(norm_tenant, eid, workspace_id=norm_ws)
+                if not twin:
+                    raise PermissionError(
+                        f"Entity '{eid}' is not accessible in tenant/workspace scope."
+                    )
+                self._assert_plant_scope(identity, twin.get("plant_id"), eid)
         else:
-            target_ids = self.repo.get_all_entity_ids(tenant_id)[:SAGE_DT_MAX_SNAPSHOT_ENTITIES]
+            target_ids = self.repo.get_all_entity_ids(
+                norm_tenant,
+                workspace_id=norm_ws,
+                allowed_plants=allowed_plants,
+                include_all_plants=has_wildcard,
+            )[:SAGE_DT_MAX_SNAPSHOT_ENTITIES]
 
         entries = []
-        twin_entities = []
+        entry_plants: Set[str] = set()
         for eid in target_ids:
+            twin = self.repo.get_twin_state(norm_tenant, eid, workspace_id=norm_ws)
+            if not twin:
+                continue
+            self._assert_plant_scope(identity, twin.get("plant_id"), eid)
+            if twin.get("plant_id"):
+                entry_plants.add(str(twin["plant_id"]).strip())
             # Use temporal query: latest version WHERE effective_at <= snapshot_timestamp
-            version_data = self.repo.get_state_at_time(tenant_id, eid, snapshot_timestamp)
+            version_data = self.repo.get_state_at_time(
+                norm_tenant, eid, snapshot_timestamp, workspace_id=norm_ws
+            )
             if version_data:
                 props = version_data.get("properties", [])
                 entries.append({
                     "entity_id": eid,
-                    "entity_type": self._get_entity_type_for_twin(tenant_id, eid),
+                    "entity_type": self._get_entity_type_for_twin(norm_tenant, norm_ws, eid),
                     "state_version": version_data.get("state_version"),
                     "properties": props,
                     "observed_at": version_data.get("recorded_at"),
@@ -416,11 +603,18 @@ class DigitalTwinService:
                     "conflict_state": version_data.get("conflict_state", "NONE"),
                 })
 
+        # Bind snapshot plant_id deterministically when single-plant scoped
+        snapshot_plant_id: Optional[str] = None
+        if len(entry_plants) == 1:
+            snapshot_plant_id = next(iter(entry_plants))
+        elif not entry_plants and not has_wildcard and len(allowed_plants) == 1:
+            snapshot_plant_id = allowed_plants[0]
+
         self.repo.create_snapshot(
             snapshot_id=snapshot_id,
-            tenant_id=tenant_id,
-            workspace_id=workspace_id,
-            plant_id=None,
+            tenant_id=norm_tenant,
+            workspace_id=norm_ws,
+            plant_id=snapshot_plant_id,
             snapshot_timestamp=snapshot_timestamp,
             entity_count=len(entries),
             created_at=now,
@@ -436,7 +630,8 @@ class DigitalTwinService:
             snap_entities.append(TwinEntity(
                 twin_id=f"snap_entry_{entry['entity_id']}",
                 entity_id=entry["entity_id"],
-                tenant_id=tenant_id,
+                tenant_id=norm_tenant,
+                workspace_id=norm_ws,
                 entity_type=EntityType(entry["entity_type"]) if entry.get("entity_type") else EntityType.MACHINE,
                 properties=[TwinStateProperty(**p) if isinstance(p, dict) else p for p in entry.get("properties", [])],
                 state_version=entry.get("state_version", 1),
@@ -448,8 +643,9 @@ class DigitalTwinService:
 
         return TwinSnapshot(
             snapshot_id=snapshot_id,
-            tenant_id=tenant_id,
-            workspace_id=workspace_id,
+            tenant_id=norm_tenant,
+            workspace_id=norm_ws,
+            plant_id=snapshot_plant_id,
             snapshot_timestamp=snapshot_timestamp,
             entities=snap_entities,
             entity_count=len(entries),
@@ -459,18 +655,42 @@ class DigitalTwinService:
             metadata=metadata or {},
         )
 
-    def get_snapshot(self, tenant_id: str, snapshot_id: str) -> Optional[TwinSnapshot]:
-        """Retrieve an existing snapshot. Snapshots are immutable."""
-        data = self.repo.get_snapshot(tenant_id, snapshot_id)
+    def get_snapshot(
+        self,
+        tenant_id: str,
+        snapshot_id: str,
+        workspace_id: str = "",
+        identity: Optional[Identity] = None,
+    ) -> Optional[TwinSnapshot]:
+        """Retrieve an existing snapshot within authorized tenant/workspace/plant scope."""
+        norm_tenant, norm_ws, has_wildcard, allowed_plants = self._require_auth_scope(
+            identity, tenant_id, workspace_id
+        )
+        data = self.repo.get_snapshot(norm_tenant, snapshot_id, workspace_id=norm_ws)
         if not data:
             return None
 
+        if data.get("plant_id"):
+            self._assert_plant_scope(identity, data["plant_id"], snapshot_id)
+        elif not data.get("entries") and not has_wildcard and not allowed_plants:
+            raise PermissionError("Explicit authorized plant scope is required to access snapshots.")
+
         entities = []
         for entry in data.get("entries", []):
+            entry_eid = entry.get("entity_id", "")
+            entry_ws, entry_plant = self._resolve_server_entity_scope(norm_tenant, norm_ws, entry_eid)
+            if entry_ws != norm_ws:
+                raise PermissionError(
+                    f"Snapshot entry entity '{entry_eid}' is not accessible in workspace '{norm_ws}'."
+                )
+            self._assert_plant_scope(identity, entry_plant, entry_eid)
+
             entities.append(TwinEntity(
-                twin_id=f"snap_entry_{entry.get('entity_id', '')}",
-                entity_id=entry.get("entity_id", ""),
-                tenant_id=tenant_id,
+                twin_id=f"snap_entry_{entry_eid}",
+                entity_id=entry_eid,
+                tenant_id=norm_tenant,
+                workspace_id=norm_ws,
+                plant_id=entry_plant,
                 entity_type=EntityType(entry["entity_type"]) if entry.get("entity_type") else EntityType.MACHINE,
                 properties=[TwinStateProperty(**p) if isinstance(p, dict) else p for p in entry.get("properties", [])],
                 state_version=entry.get("state_version", 1),
@@ -482,8 +702,9 @@ class DigitalTwinService:
 
         return TwinSnapshot(
             snapshot_id=data["snapshot_id"],
-            tenant_id=tenant_id,
-            workspace_id=data.get("workspace_id", "workspace_default"),
+            tenant_id=norm_tenant,
+            workspace_id=data["workspace_id"],
+            plant_id=data.get("plant_id"),
             snapshot_timestamp=data["snapshot_timestamp"],
             entities=entities,
             entity_count=data.get("entity_count", len(entities)),
@@ -505,25 +726,42 @@ class DigitalTwinService:
         description: Optional[str] = None,
         overrides: Optional[List[Dict[str, Any]]] = None,
         metadata: Optional[Dict[str, Any]] = None,
-        workspace_id: str = "workspace_default",
+        workspace_id: str = "",
         created_by: str = "system",
+        identity: Optional[Identity] = None,
     ) -> Tuple[bool, str, Optional[TwinScenario]]:
         """
         Create a simulation scenario isolated from observed state.
-        Scenario overrides NEVER silently become real/observed state.
+        Scenario references cannot cross workspace or plant boundaries.
         """
-        # Validate base snapshot exists
-        snapshot = self.get_snapshot(tenant_id, base_snapshot_id)
+        norm_tenant, norm_ws, _, _ = self._require_auth_scope(identity, tenant_id, workspace_id)
+
+        # Validate base snapshot exists in caller's workspace and plant scope
+        snapshot = self.get_snapshot(
+            norm_tenant, base_snapshot_id, workspace_id=norm_ws, identity=identity
+        )
         if not snapshot:
             return False, f"Base snapshot '{base_snapshot_id}' not found.", None
+
+        # Authorize every overridden entity server-side
+        for ovr in (overrides or []):
+            ovr_eid = (ovr.get("entity_id") or "").strip()
+            if not ovr_eid:
+                return False, "Override entity_id is required.", None
+            ovr_ws, ovr_plant = self._resolve_server_entity_scope(norm_tenant, norm_ws, ovr_eid)
+            if ovr_ws != norm_ws:
+                raise PermissionError(
+                    f"Override entity '{ovr_eid}' is not accessible in workspace '{norm_ws}'."
+                )
+            self._assert_plant_scope(identity, ovr_plant, ovr_eid)
 
         now = datetime.now(timezone.utc).isoformat()
         scenario_id = f"scen_{uuid.uuid4().hex[:12]}"
 
         self.repo.create_scenario(
             scenario_id=scenario_id,
-            tenant_id=tenant_id,
-            workspace_id=workspace_id,
+            tenant_id=norm_tenant,
+            workspace_id=norm_ws,
             base_snapshot_id=base_snapshot_id,
             name=name,
             description=description,
@@ -535,8 +773,8 @@ class DigitalTwinService:
 
         scenario = TwinScenario(
             scenario_id=scenario_id,
-            tenant_id=tenant_id,
-            workspace_id=workspace_id,
+            tenant_id=norm_tenant,
+            workspace_id=norm_ws,
             base_snapshot_id=base_snapshot_id,
             name=name,
             description=description,
@@ -548,15 +786,40 @@ class DigitalTwinService:
 
         return True, "Scenario created.", scenario
 
-    def get_scenario(self, tenant_id: str, scenario_id: str) -> Optional[TwinScenario]:
-        """Retrieve a scenario with its overrides."""
-        data = self.repo.get_scenario(tenant_id, scenario_id)
+    def get_scenario(
+        self,
+        tenant_id: str,
+        scenario_id: str,
+        workspace_id: str = "",
+        identity: Optional[Identity] = None,
+    ) -> Optional[TwinScenario]:
+        """Retrieve a scenario with its overrides within authorized tenant/workspace/plant scope."""
+        norm_tenant, norm_ws, _, _ = self._require_auth_scope(identity, tenant_id, workspace_id)
+        data = self.repo.get_scenario(norm_tenant, scenario_id, workspace_id=norm_ws)
         if not data:
             return None
+
+        # Verify base snapshot and override targets remain authorized
+        base_snap = self.get_snapshot(
+            norm_tenant, data["base_snapshot_id"], workspace_id=norm_ws, identity=identity
+        )
+        if not base_snap:
+            raise PermissionError(
+                f"Base snapshot for scenario '{scenario_id}' is not accessible."
+            )
+        for ovr in data.get("overrides", []):
+            ovr_eid = (ovr.get("entity_id") or "").strip()
+            ovr_ws, ovr_plant = self._resolve_server_entity_scope(norm_tenant, norm_ws, ovr_eid)
+            if ovr_ws != norm_ws:
+                raise PermissionError(
+                    f"Scenario override entity '{ovr_eid}' is not accessible in workspace '{norm_ws}'."
+                )
+            self._assert_plant_scope(identity, ovr_plant, ovr_eid)
+
         return TwinScenario(
             scenario_id=data["scenario_id"],
-            tenant_id=tenant_id,
-            workspace_id=data.get("workspace_id", "workspace_default"),
+            tenant_id=norm_tenant,
+            workspace_id=data["workspace_id"],
             base_snapshot_id=data["base_snapshot_id"],
             name=data["name"],
             description=data.get("description"),
@@ -577,13 +840,20 @@ class DigitalTwinService:
         source_id: str,
         target_type: str,
         target_id: str,
+        workspace_id: str = "",
+        identity: Optional[Identity] = None,
     ) -> Tuple[bool, str, List[TwinStateDiff]]:
         """
         Deterministic state comparison. No LLM involved.
-        Supports: snapshot vs snapshot, entity vs entity.
+        Supports: snapshot vs snapshot, entity vs entity, scenario vs scenario.
         """
-        source_props = self._resolve_state_properties(tenant_id, source_type, source_id)
-        target_props = self._resolve_state_properties(tenant_id, target_type, target_id)
+        norm_tenant, norm_ws, _, _ = self._require_auth_scope(identity, tenant_id, workspace_id)
+        source_props = self._resolve_state_properties(
+            norm_tenant, norm_ws, source_type, source_id, identity=identity
+        )
+        target_props = self._resolve_state_properties(
+            norm_tenant, norm_ws, target_type, target_id, identity=identity
+        )
 
         if source_props is None:
             return False, f"Source '{source_type}:{source_id}' not found.", []
@@ -626,21 +896,39 @@ class DigitalTwinService:
     # CONSISTENCY VALIDATION
     # =========================================================================
 
-    def validate_consistency(self, tenant_id: str) -> TwinValidationReport:
+    def validate_consistency(
+        self,
+        tenant_id: str,
+        workspace_id: str = "",
+        identity: Optional[Identity] = None,
+    ) -> TwinValidationReport:
         """
-        Run consistency checks on all twin entities for a tenant.
-        Detects orphans, invalid types, stale sources, simulated-as-observed violations.
+        Run consistency checks on twin entities strictly within caller's tenant,
+        workspace, and authorized plant scope. Fails closed when plant scope is missing.
         """
-        issues: List[TwinValidationIssue] = []
-        now = datetime.now(timezone.utc)
+        norm_tenant, norm_ws, has_wildcard, allowed_plants = self._require_auth_scope(
+            identity, tenant_id, workspace_id
+        )
+        if not has_wildcard and not allowed_plants:
+            raise PermissionError("Explicit authorized plant scope is required for consistency validation.")
 
-        twins, _ = self.repo.list_twin_states(tenant_id, limit=1000)
+        issues: List[TwinValidationIssue] = []
+        twins, _ = self.repo.list_twin_states(
+            norm_tenant,
+            limit=1000,
+            workspace_id=norm_ws,
+            allowed_plants=allowed_plants,
+            include_all_plants=has_wildcard,
+        )
+
+        scoped_plants = ["*"] if has_wildcard else allowed_plants
+        internal_ident = self._build_internal_identity(norm_tenant, norm_ws, assigned_plants=scoped_plants)
 
         for twin in twins:
             entity_id = twin["entity_id"]
 
             # Check ontology entity exists
-            entity = self.ontology_svc.get_entity(entity_id=entity_id, identity=self._build_identity(tenant_id))
+            entity = self.ontology_svc.get_entity(entity_id=entity_id, identity=internal_ident)
             if not entity:
                 issues.append(TwinValidationIssue(
                     severity="ERROR",
@@ -651,8 +939,18 @@ class DigitalTwinService:
                 ))
                 continue
 
+            entity_dict = self._entity_to_dict(entity)
+            if (entity_dict.get("workspace_id") or "").strip() != norm_ws:
+                issues.append(TwinValidationIssue(
+                    severity="ERROR",
+                    issue_type="WORKSPACE_MISMATCH",
+                    entity_id=entity_id,
+                    twin_id=twin.get("twin_id"),
+                    message=f"Twin entity '{entity_id}' does not match ontology workspace.",
+                ))
+                continue
+
             # Check entity type is twin-eligible
-            entity_dict = entity if isinstance(entity, dict) else entity.model_dump() if hasattr(entity, 'model_dump') else entity.dict()
             try:
                 etype = EntityType(entity_dict.get("entity_type", ""))
                 if etype not in TWIN_ELIGIBLE_ENTITY_TYPES:
@@ -697,7 +995,7 @@ class DigitalTwinService:
         warning_count = sum(1 for i in issues if i.severity == "WARNING")
 
         return TwinValidationReport(
-            tenant_id=tenant_id,
+            tenant_id=norm_tenant,
             is_valid=(error_count == 0),
             error_count=error_count,
             warning_count=warning_count,
@@ -727,6 +1025,9 @@ class DigitalTwinService:
 
     def _build_twin_entity(self, data: Dict[str, Any]) -> TwinEntity:
         """Build a TwinEntity model from repository data."""
+        ws_id = (data.get("workspace_id") or "").strip()
+        if not ws_id:
+            raise ValueError("Twin record is missing required workspace_id.")
         props = []
         for p in data.get("properties", []):
             props.append(TwinStateProperty(
@@ -751,7 +1052,7 @@ class DigitalTwinService:
             twin_id=data["twin_id"],
             entity_id=data["entity_id"],
             tenant_id=data["tenant_id"],
-            workspace_id=data.get("workspace_id", "workspace_default"),
+            workspace_id=ws_id,
             plant_id=data.get("plant_id"),
             entity_type=EntityType(data.get("entity_type", "MACHINE")),
             properties=props,
@@ -764,26 +1065,34 @@ class DigitalTwinService:
             metadata=data.get("metadata", {}),
         )
 
-    def _get_entity_type_for_twin(self, tenant_id: str, entity_id: str) -> str:
-        """Look up entity type from current twin state or ontology."""
-        twin = self.repo.get_twin_state(tenant_id, entity_id)
+    def _get_entity_type_for_twin(self, tenant_id: str, workspace_id: str, entity_id: str) -> str:
+        """Look up entity type from current twin state or ontology within explicit scope."""
+        twin = self.repo.get_twin_state(tenant_id, entity_id, workspace_id=workspace_id)
         if twin:
             return twin.get("entity_type", "MACHINE")
-        entity = self.ontology_svc.get_entity(entity_id=entity_id, identity=self._build_identity(tenant_id))
+        entity = self.ontology_svc.get_entity(
+            entity_id=entity_id,
+            identity=self._build_internal_identity(tenant_id, workspace_id),
+        )
         if entity:
-            entity_dict = entity if isinstance(entity, dict) else entity.model_dump() if hasattr(entity, 'model_dump') else entity.dict()
+            entity_dict = self._entity_to_dict(entity)
             return entity_dict.get("entity_type", "MACHINE")
         return "MACHINE"
 
     def _resolve_state_properties(
-        self, tenant_id: str, state_type: str, state_id: str
+        self,
+        tenant_id: str,
+        workspace_id: str,
+        state_type: str,
+        state_id: str,
+        identity: Identity,
     ) -> Optional[Dict[str, Dict[str, Dict[str, Any]]]]:
         """
-        Resolve state properties for comparison.
+        Resolve state properties for comparison within authorized scope.
         Returns: {entity_id: {property_name: {value, classification, source_id, effective_at}}}
         """
         if state_type == "snapshot":
-            snapshot = self.get_snapshot(tenant_id, state_id)
+            snapshot = self.get_snapshot(tenant_id, state_id, workspace_id=workspace_id, identity=identity)
             if not snapshot:
                 return None
             result: Dict[str, Dict[str, Dict[str, Any]]] = {}
@@ -800,7 +1109,7 @@ class DigitalTwinService:
             return result
 
         elif state_type == "entity":
-            twin = self.get_twin_entity(tenant_id, state_id)
+            twin = self.get_twin_entity(tenant_id, state_id, workspace_id=workspace_id, identity=identity)
             if not twin:
                 return None
             props = {}
@@ -814,11 +1123,13 @@ class DigitalTwinService:
             return {state_id: props}
 
         elif state_type == "scenario":
-            scenario = self.get_scenario(tenant_id, state_id)
+            scenario = self.get_scenario(tenant_id, state_id, workspace_id=workspace_id, identity=identity)
             if not scenario:
                 return None
             # Start from base snapshot and apply overrides
-            base_props = self._resolve_state_properties(tenant_id, "snapshot", scenario.base_snapshot_id)
+            base_props = self._resolve_state_properties(
+                tenant_id, workspace_id, "snapshot", scenario.base_snapshot_id, identity=identity
+            )
             if base_props is None:
                 return None
             for ovr in scenario.overrides:

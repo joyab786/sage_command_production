@@ -59,6 +59,10 @@ from services.knowledge_graph_service import KnowledgeGraphService
 
 TENANT_A = "tenant_twin_alpha"
 TENANT_B = "tenant_twin_beta"
+WORKSPACE_A = "workspace_twin_alpha"
+WORKSPACE_B = "workspace_twin_beta"
+PLANT_A = "plant_twin_alpha"
+PLANT_B = "plant_twin_beta"
 
 
 class TestV3DigitalTwin(unittest.TestCase):
@@ -87,6 +91,22 @@ class TestV3DigitalTwin(unittest.TestCase):
             ontology_svc=cls.onto_svc,
             kg_svc=cls.kg_svc,
         )
+        cls.ident_a = Identity(
+            user_id="user_twin_a",
+            tenant_id=TENANT_A,
+            workspace_id=WORKSPACE_A,
+            roles=["PLANT_MANAGER"],
+            assigned_plants=[PLANT_A],
+            status="ACTIVE",
+        )
+        cls.ident_b = Identity(
+            user_id="user_twin_b",
+            tenant_id=TENANT_B,
+            workspace_id=WORKSPACE_B,
+            roles=["PLANT_MANAGER"],
+            assigned_plants=[PLANT_B],
+            status="ACTIVE",
+        )
 
         # Seed ontology entities for testing
         cls._seed_ontology_entities()
@@ -105,29 +125,56 @@ class TestV3DigitalTwin(unittest.TestCase):
         ]
         for eid, etype, cname, dname in entities:
             cls.onto_svc.create_entity(
-                identity=Identity(user_id="system", tenant_id=TENANT_A, roles=["SYSTEM"]),
+                identity=Identity(
+                    user_id="system",
+                    tenant_id=TENANT_A,
+                    workspace_id=WORKSPACE_A,
+                    roles=["SYSTEM"],
+                    assigned_plants=[PLANT_A],
+                    status="ACTIVE",
+                ),
                 entity_type=etype,
                 canonical_name=cname,
                 display_name=dname,
                 entity_id=eid,
+                workspace_id=WORKSPACE_A,
+                plant_id=PLANT_A,
             )
 
         # Seed one entity for tenant B
         cls.onto_svc.create_entity(
-            identity=Identity(user_id="system", tenant_id=TENANT_B, roles=["SYSTEM"]),
+            identity=Identity(
+                user_id="system",
+                tenant_id=TENANT_B,
+                workspace_id=WORKSPACE_B,
+                roles=["SYSTEM"],
+                assigned_plants=[PLANT_B],
+                status="ACTIVE",
+            ),
             entity_type=EntityType.MACHINE,
             canonical_name="Machine B1",
             display_name="Tenant B Machine",
             entity_id="machine-b1",
+            workspace_id=WORKSPACE_B,
+            plant_id=PLANT_B,
         )
 
         # Non-twin-eligible entity
         cls.onto_svc.create_entity(
-            identity=Identity(user_id="system", tenant_id=TENANT_A, roles=["SYSTEM"]),
+            identity=Identity(
+                user_id="system",
+                tenant_id=TENANT_A,
+                workspace_id=WORKSPACE_A,
+                roles=["SYSTEM"],
+                assigned_plants=[PLANT_A],
+                status="ACTIVE",
+            ),
             entity_type=EntityType.ORGANIZATION,
             canonical_name="Org Alpha",
             display_name="Alpha Organization",
             entity_id="org-alpha",
+            workspace_id=WORKSPACE_A,
+            plant_id=PLANT_A,
         )
 
     @classmethod
@@ -155,6 +202,8 @@ class TestV3DigitalTwin(unittest.TestCase):
             classification="OBSERVED",
             source_type="TELEMETRY",
             source_id="sensor-pack-01",
+            workspace_id=WORKSPACE_A,
+            identity=self.ident_a,
         )
         self.assertTrue(ok, msg)
         self.assertIsNotNone(twin)
@@ -169,6 +218,8 @@ class TestV3DigitalTwin(unittest.TestCase):
             tenant_id=TENANT_A,
             entity_id="nonexistent-entity",
             properties=[{"property_name": "status", "value": "ON"}],
+            workspace_id=WORKSPACE_A,
+            identity=self.ident_a,
         )
         self.assertFalse(ok)
         self.assertIn("not found", msg.lower())
@@ -179,6 +230,8 @@ class TestV3DigitalTwin(unittest.TestCase):
             tenant_id=TENANT_A,
             entity_id="org-alpha",
             properties=[{"property_name": "status", "value": "ACTIVE"}],
+            workspace_id=WORKSPACE_A,
+            identity=self.ident_a,
         )
         self.assertFalse(ok)
         self.assertIn("not twin-eligible", msg.lower())
@@ -189,6 +242,8 @@ class TestV3DigitalTwin(unittest.TestCase):
             tenant_id=TENANT_A,
             entity_id="machine-b1",
             properties=[{"property_name": "status", "value": "ON"}],
+            workspace_id=WORKSPACE_A,
+            identity=self.ident_a,
         )
         self.assertFalse(ok)
         self.assertIn("not found", msg.lower())
@@ -206,6 +261,8 @@ class TestV3DigitalTwin(unittest.TestCase):
             classification="OBSERVED",
             source_type="TELEMETRY",
             source_id="sensor-s1",
+            workspace_id=WORKSPACE_A,
+            identity=self.ident_a,
         )
         self.assertTrue(ok)
         self.assertEqual(twin.properties[0].classification, TwinStateClassification.OBSERVED)
@@ -219,6 +276,8 @@ class TestV3DigitalTwin(unittest.TestCase):
             classification="DERIVED",
             source_type="SYSTEM",
             source_id="analytics-engine",
+            workspace_id=WORKSPACE_A,
+            identity=self.ident_a,
         )
         self.assertTrue(ok)
         self.assertEqual(twin.properties[0].classification, TwinStateClassification.DERIVED)
@@ -232,6 +291,8 @@ class TestV3DigitalTwin(unittest.TestCase):
             classification="SIMULATED",
             source_type="SIMULATOR",
             source_id="factory-simulator",
+            workspace_id=WORKSPACE_A,
+            identity=self.ident_a,
         )
         self.assertTrue(ok)
         self.assertEqual(twin.properties[0].classification, TwinStateClassification.SIMULATED)
@@ -243,18 +304,24 @@ class TestV3DigitalTwin(unittest.TestCase):
             tenant_id=TENANT_A,
             entity_id="machine-m2",
             properties=[{"property_name": "status", "value": "IDLE"}],
+            workspace_id=WORKSPACE_A,
+            identity=self.ident_a,
         )
         # V2
         ok2, _, twin2 = self.dt_svc.ingest_state(
             tenant_id=TENANT_A,
             entity_id="machine-m2",
             properties=[{"property_name": "status", "value": "RUNNING"}],
+            workspace_id=WORKSPACE_A,
+            identity=self.ident_a,
         )
         # V3
         ok3, _, twin3 = self.dt_svc.ingest_state(
             tenant_id=TENANT_A,
             entity_id="machine-m2",
             properties=[{"property_name": "status", "value": "STOPPED"}],
+            workspace_id=WORKSPACE_A,
+            identity=self.ident_a,
         )
         self.assertTrue(ok1 and ok2 and ok3)
         self.assertEqual(twin1.state_version, 1)
@@ -267,14 +334,14 @@ class TestV3DigitalTwin(unittest.TestCase):
 
     def test_09_current_state_retrieval(self):
         """Current state should return latest version."""
-        twin = self.dt_svc.get_twin_entity(TENANT_A, "machine-m1")
+        twin = self.dt_svc.get_twin_entity(TENANT_A, "machine-m1", workspace_id=WORKSPACE_A, identity=self.ident_a)
         self.assertIsNotNone(twin)
         self.assertEqual(twin.entity_id, "machine-m1")
         self.assertGreater(len(twin.properties), 0)
 
     def test_10_historical_state_retrieval(self):
         """State history should preserve all versions in descending order."""
-        history = self.dt_svc.get_state_history(TENANT_A, "machine-m2")
+        history = self.dt_svc.get_state_history(TENANT_A, "machine-m2", workspace_id=WORKSPACE_A, identity=self.ident_a)
         self.assertGreaterEqual(len(history), 3)
         # Versions should be in descending order
         versions = [v.state_version for v in history]
@@ -290,15 +357,20 @@ class TestV3DigitalTwin(unittest.TestCase):
             tenant_id=TENANT_A, entity_id="plc-p1",
             properties=[{"property_name": "mode", "value": "RUN"}],
             effective_at=t1, observed_at=t1,
+            workspace_id=WORKSPACE_A, identity=self.ident_a,
         )
         self.dt_svc.ingest_state(
             tenant_id=TENANT_A, entity_id="plc-p1",
             properties=[{"property_name": "mode", "value": "PROGRAM"}],
             effective_at=t2, observed_at=t2,
+            workspace_id=WORKSPACE_A, identity=self.ident_a,
         )
 
         # Query at t1 + 1 hour should get first state
-        state_at = self.dt_svc.get_state_at_time(TENANT_A, "plc-p1", "2025-01-01T11:00:00+00:00")
+        state_at = self.dt_svc.get_state_at_time(
+            TENANT_A, "plc-p1", "2025-01-01T11:00:00+00:00",
+            workspace_id=WORKSPACE_A, identity=self.ident_a,
+        )
         self.assertIsNotNone(state_at)
         props = {p.property_name if hasattr(p, 'property_name') else p.get('property_name', ''): p
                  for p in state_at.properties}
@@ -315,7 +387,9 @@ class TestV3DigitalTwin(unittest.TestCase):
         """Snapshot creation should succeed with deterministic contents."""
         snapshot = self.dt_svc.create_snapshot(
             tenant_id=TENANT_A,
+            workspace_id=WORKSPACE_A,
             description="Test snapshot",
+            identity=self.ident_a,
         )
         self.assertIsNotNone(snapshot)
         self.assertIsNotNone(snapshot.snapshot_id)
@@ -328,7 +402,7 @@ class TestV3DigitalTwin(unittest.TestCase):
         snap_id = getattr(self.__class__, '_test_snapshot_id', None)
         if not snap_id:
             self.skipTest("No snapshot created")
-        snapshot = self.dt_svc.get_snapshot(TENANT_A, snap_id)
+        snapshot = self.dt_svc.get_snapshot(TENANT_A, snap_id, workspace_id=WORKSPACE_A, identity=self.ident_a)
         self.assertIsNotNone(snapshot)
         self.assertEqual(snapshot.snapshot_id, snap_id)
         self.assertTrue(snapshot.is_immutable)
@@ -350,14 +424,17 @@ class TestV3DigitalTwin(unittest.TestCase):
             tenant_id=TENANT_A, entity_id="robot-r1",
             properties=[{"property_name": "status", "value": "FUTURE_STATE"}],
             effective_at=future_ts, observed_at=future_ts,
+            workspace_id=WORKSPACE_A, identity=self.ident_a,
         )
 
         # Snapshot at now should NOT include the future state
         now = datetime.now(timezone.utc).isoformat()
         snapshot = self.dt_svc.create_snapshot(
             tenant_id=TENANT_A,
+            workspace_id=WORKSPACE_A,
             entity_ids=["robot-r1"],
             snapshot_timestamp=now,
+            identity=self.ident_a,
         )
         # The snapshot should either be empty for this entity or not have the future state
         for entity in snapshot.entities:
@@ -375,7 +452,9 @@ class TestV3DigitalTwin(unittest.TestCase):
         """Scenario creation from base snapshot should succeed."""
         snap_id = getattr(self.__class__, '_test_snapshot_id', None)
         if not snap_id:
-            snap = self.dt_svc.create_snapshot(tenant_id=TENANT_A)
+            snap = self.dt_svc.create_snapshot(
+                tenant_id=TENANT_A, workspace_id=WORKSPACE_A, identity=self.ident_a
+            )
             snap_id = snap.snapshot_id
             self.__class__._test_snapshot_id = snap_id
 
@@ -389,6 +468,8 @@ class TestV3DigitalTwin(unittest.TestCase):
                 "value": "STOPPED",
                 "value_type": "STRING",
             }],
+            workspace_id=WORKSPACE_A,
+            identity=self.ident_a,
         )
         self.assertTrue(ok, msg)
         self.assertIsNotNone(scenario)
@@ -397,7 +478,7 @@ class TestV3DigitalTwin(unittest.TestCase):
     def test_17_scenario_isolation_from_observed(self):
         """Scenario overrides must NOT affect observed twin state."""
         # After creating scenario with M1=STOPPED, real M1 should still be RUNNING
-        twin = self.dt_svc.get_twin_entity(TENANT_A, "machine-m1")
+        twin = self.dt_svc.get_twin_entity(TENANT_A, "machine-m1", workspace_id=WORKSPACE_A, identity=self.ident_a)
         self.assertIsNotNone(twin)
         status_props = [p for p in twin.properties if p.property_name == "status"]
         if status_props:
@@ -410,6 +491,8 @@ class TestV3DigitalTwin(unittest.TestCase):
             tenant_id=TENANT_A,
             base_snapshot_id="snap_nonexistent",
             name="Invalid scenario",
+            workspace_id=WORKSPACE_A,
+            identity=self.ident_a,
         )
         self.assertFalse(ok)
         self.assertIn("not found", msg.lower())
@@ -419,7 +502,7 @@ class TestV3DigitalTwin(unittest.TestCase):
         scen_id = getattr(self.__class__, '_test_scenario_id', None)
         if not scen_id:
             self.skipTest("No scenario created")
-        scenario = self.dt_svc.get_scenario(TENANT_A, scen_id)
+        scenario = self.dt_svc.get_scenario(TENANT_A, scen_id, workspace_id=WORKSPACE_A, identity=self.ident_a)
         self.assertIsNotNone(scenario)
         self.assertEqual(scenario.scenario_id, scen_id)
         self.assertGreater(len(scenario.overrides), 0)
@@ -431,19 +514,25 @@ class TestV3DigitalTwin(unittest.TestCase):
     def test_20_snapshot_vs_snapshot_comparison(self):
         """Comparing two snapshots should return structured diffs."""
         # Create two snapshots with different state
-        snap1 = self.dt_svc.create_snapshot(tenant_id=TENANT_A, entity_ids=["machine-m1"])
+        snap1 = self.dt_svc.create_snapshot(
+            tenant_id=TENANT_A, workspace_id=WORKSPACE_A, entity_ids=["machine-m1"], identity=self.ident_a
+        )
 
         # Change state
         self.dt_svc.ingest_state(
             tenant_id=TENANT_A, entity_id="machine-m1",
             properties=[{"property_name": "status", "value": "MAINTENANCE"}],
+            workspace_id=WORKSPACE_A, identity=self.ident_a,
         )
-        snap2 = self.dt_svc.create_snapshot(tenant_id=TENANT_A, entity_ids=["machine-m1"])
+        snap2 = self.dt_svc.create_snapshot(
+            tenant_id=TENANT_A, workspace_id=WORKSPACE_A, entity_ids=["machine-m1"], identity=self.ident_a
+        )
 
         ok, msg, diffs = self.dt_svc.compare_states(
             tenant_id=TENANT_A,
             source_type="snapshot", source_id=snap1.snapshot_id,
             target_type="snapshot", target_id=snap2.snapshot_id,
+            workspace_id=WORKSPACE_A, identity=self.ident_a,
         )
         self.assertTrue(ok, msg)
         # Should detect the status change
@@ -455,16 +544,19 @@ class TestV3DigitalTwin(unittest.TestCase):
         self.dt_svc.ingest_state(
             tenant_id=TENANT_A, entity_id="machine-m1",
             properties=[{"property_name": "temp", "value": 80}],
+            workspace_id=WORKSPACE_A, identity=self.ident_a,
         )
         self.dt_svc.ingest_state(
             tenant_id=TENANT_A, entity_id="machine-m2",
             properties=[{"property_name": "temp", "value": 90}],
+            workspace_id=WORKSPACE_A, identity=self.ident_a,
         )
 
         ok, msg, diffs = self.dt_svc.compare_states(
             tenant_id=TENANT_A,
             source_type="entity", source_id="machine-m1",
             target_type="entity", target_id="machine-m2",
+            workspace_id=WORKSPACE_A, identity=self.ident_a,
         )
         self.assertTrue(ok, msg)
 
@@ -474,6 +566,7 @@ class TestV3DigitalTwin(unittest.TestCase):
             tenant_id=TENANT_A,
             source_type="snapshot", source_id="snap_nonexistent",
             target_type="entity", target_id="machine-m1",
+            workspace_id=WORKSPACE_A, identity=self.ident_a,
         )
         self.assertFalse(ok)
 
@@ -486,6 +579,7 @@ class TestV3DigitalTwin(unittest.TestCase):
         ok, _, twin = self.dt_svc.ingest_state(
             tenant_id=TENANT_A, entity_id="machine-m1",
             properties=[{"property_name": "heartbeat", "value": "ok"}],
+            workspace_id=WORKSPACE_A, identity=self.ident_a,
         )
         self.assertTrue(ok)
         self.assertEqual(twin.freshness, FreshnessState.FRESH)
@@ -513,12 +607,14 @@ class TestV3DigitalTwin(unittest.TestCase):
             tenant_id=TENANT_A, entity_id="sensor-s1",
             properties=[{"property_name": "status", "value": "NORMAL"}],
             effective_at=now, source_id="sensor-a",
+            workspace_id=WORKSPACE_A, identity=self.ident_a,
         )
         # Second observation same effective_at — potential conflict
         ok2, _, twin2 = self.dt_svc.ingest_state(
             tenant_id=TENANT_A, entity_id="sensor-s1",
             properties=[{"property_name": "status", "value": "ALARM"}],
             effective_at=now, source_id="sensor-b",
+            workspace_id=WORKSPACE_A, identity=self.ident_a,
         )
         self.assertTrue(ok1 and ok2)
         # Latest recorded_at should win (version 2)
@@ -530,7 +626,7 @@ class TestV3DigitalTwin(unittest.TestCase):
 
     def test_27_canonical_entity_reuse(self):
         """Twin should reference canonical ontology entity_id, not create duplicate identity."""
-        twin = self.dt_svc.get_twin_entity(TENANT_A, "machine-m1")
+        twin = self.dt_svc.get_twin_entity(TENANT_A, "machine-m1", workspace_id=WORKSPACE_A, identity=self.ident_a)
         self.assertIsNotNone(twin)
         self.assertEqual(twin.entity_id, "machine-m1")
         # twin_id should be different from entity_id
@@ -538,10 +634,13 @@ class TestV3DigitalTwin(unittest.TestCase):
 
     def test_28_entity_context_from_knowledge_graph(self):
         """Graph context retrieval should not error and should be bounded."""
-        context = self.dt_svc.get_entity_context(TENANT_A, "machine-m1")
+        context = self.dt_svc.get_entity_context(
+            TENANT_A, "machine-m1", workspace_id=WORKSPACE_A, identity=self.ident_a
+        )
         self.assertIsNotNone(context)
         self.assertEqual(context["entity_id"], "machine-m1")
         self.assertTrue(context["bounded"])
+        self.assertNotIn("error", context)
 
     def test_29_twin_eligible_types_defined(self):
         """Twin-eligible entity types should be explicitly defined and non-empty."""
@@ -561,30 +660,41 @@ class TestV3DigitalTwin(unittest.TestCase):
         self.dt_svc.ingest_state(
             tenant_id=TENANT_B, entity_id="machine-b1",
             properties=[{"property_name": "status", "value": "RUNNING"}],
+            workspace_id=WORKSPACE_B, identity=self.ident_b,
         )
 
         # Tenant A should not see tenant B's twin
-        twin = self.dt_svc.get_twin_entity(TENANT_A, "machine-b1")
+        twin = self.dt_svc.get_twin_entity(TENANT_A, "machine-b1", workspace_id=WORKSPACE_A, identity=self.ident_a)
         self.assertIsNone(twin)
 
     def test_31_cross_tenant_snapshot_isolation(self):
         """Snapshots should be tenant-scoped."""
-        snap = self.dt_svc.create_snapshot(tenant_id=TENANT_B)
+        snap = self.dt_svc.create_snapshot(
+            tenant_id=TENANT_B, workspace_id=WORKSPACE_B, identity=self.ident_b
+        )
         # Tenant A should not see tenant B's snapshot
-        retrieved = self.dt_svc.get_snapshot(TENANT_A, snap.snapshot_id)
+        retrieved = self.dt_svc.get_snapshot(
+            TENANT_A, snap.snapshot_id, workspace_id=WORKSPACE_A, identity=self.ident_a
+        )
         self.assertIsNone(retrieved)
 
     def test_32_cross_tenant_scenario_isolation(self):
         """Scenarios should be tenant-scoped."""
-        snap = self.dt_svc.create_snapshot(tenant_id=TENANT_B)
+        snap = self.dt_svc.create_snapshot(
+            tenant_id=TENANT_B, workspace_id=WORKSPACE_B, identity=self.ident_b
+        )
         ok, _, scenario = self.dt_svc.create_scenario(
             tenant_id=TENANT_B,
             base_snapshot_id=snap.snapshot_id,
             name="Tenant B Scenario",
+            workspace_id=WORKSPACE_B,
+            identity=self.ident_b,
         )
         self.assertTrue(ok)
         # Tenant A should not see it
-        retrieved = self.dt_svc.get_scenario(TENANT_A, scenario.scenario_id)
+        retrieved = self.dt_svc.get_scenario(
+            TENANT_A, scenario.scenario_id, workspace_id=WORKSPACE_A, identity=self.ident_a
+        )
         self.assertIsNone(retrieved)
 
     # =========================================================================
@@ -593,7 +703,9 @@ class TestV3DigitalTwin(unittest.TestCase):
 
     def test_33_consistency_validation(self):
         """Validation should return structured report."""
-        report = self.dt_svc.validate_consistency(TENANT_A)
+        report = self.dt_svc.validate_consistency(
+            TENANT_A, workspace_id=WORKSPACE_A, identity=self.ident_a
+        )
         self.assertIsNotNone(report)
         self.assertEqual(report.tenant_id, TENANT_A)
         self.assertIsInstance(report.error_count, int)
