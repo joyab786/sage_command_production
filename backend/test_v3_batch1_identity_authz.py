@@ -258,10 +258,11 @@ class TestBatch1JWTAndProductionGuards(unittest.TestCase):
                     provider.authenticate_token(bad)
                 self.assertEqual(ctx.exception.status_code, 401)
 
-            expired = _make_jwt({"exp": int(time.time()) - 10})
-            with self.assertRaises(HTTPException) as ctx:
-                provider.authenticate_token(expired)
-            self.assertEqual(ctx.exception.status_code, 401)
+            for skew in (35, 60):
+                expired = _make_jwt({"exp": int(time.time()) - skew})
+                with self.assertRaises(HTTPException) as ctx:
+                    provider.authenticate_token(expired)
+                self.assertEqual(ctx.exception.status_code, 401)
 
             wrong_sig = _make_jwt(secret="wrong_secret_key_that_is_at_least_32_bytes_long")
             with self.assertRaises(HTTPException) as ctx:

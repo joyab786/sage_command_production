@@ -47,8 +47,10 @@ from services.knowledge_graph_repository import SQLiteKnowledgeGraphRepository
 from services.knowledge_graph_service import KnowledgeGraphService
 try:
     from api import ontology_routes, knowledge_graph_routes
+    from simulate_factory import init_simulator_db
 except ImportError:
     from backend.api import ontology_routes, knowledge_graph_routes
+    from backend.simulate_factory import init_simulator_db
 from server import app
 
 
@@ -59,13 +61,16 @@ class TestV3OperationalKnowledgeGraph(unittest.TestCase):
     def setUpClass(cls):
         cls.test_onto_db = "test_sage_ontology_kg.sqlite"
         cls.test_kg_db = "test_sage_kg.sqlite"
+        cls.test_datacore_db = "test_kg_datacore.sqlite"
 
-        for p in (cls.test_onto_db, cls.test_kg_db):
+        for p in (cls.test_onto_db, cls.test_kg_db, cls.test_datacore_db):
             if os.path.exists(p):
                 try:
                     os.remove(p)
                 except OSError:
                     pass
+
+        init_simulator_db(cls.test_datacore_db)
 
         cls.onto_repo = SQLiteOntologyRepository(db_path=cls.test_onto_db)
         cls.onto_svc = OntologyService(repo=cls.onto_repo)
@@ -74,7 +79,7 @@ class TestV3OperationalKnowledgeGraph(unittest.TestCase):
         cls.kg_svc = KnowledgeGraphService(
             repo=cls.kg_repo,
             ontology_svc=cls.onto_svc,
-            datacore_db_path="./dynamic_datacore.sqlite"
+            datacore_db_path=cls.test_datacore_db
         )
 
         # Inject isolated test services into routes
@@ -116,7 +121,7 @@ class TestV3OperationalKnowledgeGraph(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        for p in (cls.test_onto_db, cls.test_kg_db):
+        for p in (cls.test_onto_db, cls.test_kg_db, cls.test_datacore_db):
             if os.path.exists(p):
                 try:
                     os.remove(p)
@@ -597,7 +602,7 @@ class TestV3OperationalKnowledgeGraph(unittest.TestCase):
         and never call Execution Gateway.
         """
         # 1. Connect to datacore and record inventory row count
-        conn = sqlite3.connect("./dynamic_datacore.sqlite")
+        conn = sqlite3.connect(self.test_datacore_db)
         try:
             cursor = conn.cursor()
             cursor.execute("SELECT COUNT(*) FROM inventory")
@@ -617,7 +622,7 @@ class TestV3OperationalKnowledgeGraph(unittest.TestCase):
         )
 
         # 3. Assert operational table is untouched
-        conn = sqlite3.connect("./dynamic_datacore.sqlite")
+        conn = sqlite3.connect(self.test_datacore_db)
         try:
             cursor = conn.cursor()
             cursor.execute("SELECT COUNT(*) FROM inventory")

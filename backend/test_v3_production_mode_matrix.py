@@ -571,8 +571,8 @@ class TestV3ProductionModeMatrix(unittest.TestCase):
         body_401 = res_401.json()
         self.assertTrue("detail" in body_401 or "error" in body_401)
 
-        # 403 Forbidden
-        op_token = make_jwt(roles=["operator"])
+        # 403 Forbidden (distinct user/session so server-authoritative admin membership stays intact)
+        op_token = make_jwt(sub="usr_op_403", session_id="session_op_403", roles=["operator"])
         res_403 = self.client.post("/api/v3/database/connections/conn_test/revoke", headers={"Authorization": f"Bearer {op_token}"})
         self.assertEqual(res_403.status_code, 403)
         body_403 = res_403.json()
