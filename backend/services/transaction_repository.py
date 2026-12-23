@@ -320,7 +320,8 @@ class SQLiteTransactionRepository(TransactionRepository):
                         approval_plan_hash = excluded.approval_plan_hash,
                         before_images_json = excluded.before_images_json,
                         execution_result_json = excluded.execution_result_json,
-                        rollback_status = excluded.rollback_status;
+                        rollback_status = excluded.rollback_status,
+                        expires_at = excluded.expires_at;
                 """, (
                     transaction.transaction_id,
                     transaction.tenant_id,

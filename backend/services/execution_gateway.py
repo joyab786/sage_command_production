@@ -289,41 +289,48 @@ class ExecutionGateway:
             )
 
     def _verify_plan_expiry(self, tx: Transaction, tenant_id: str) -> None:
-        """Strictly verifies TTL expiry. Never swallows parse errors or ExecutionGatewayException."""
-        if not tx.expires_at:
-            return
-        try:
-            exp_dt = datetime.fromisoformat(str(tx.expires_at).replace("Z", "+00:00"))
-            if exp_dt.tzinfo is None:
-                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
-        except (ValueError, TypeError) as parse_err:
-            self.tx_repo.update_status(
-                tx.transaction_id,
-                tenant_id,
-                TransactionStatus.FAILED,
-                failure_reason=f"Invalid expiration timestamp: {parse_err}",
-                failure_code="INVALID_EXPIRATION",
-            )
-            raise ExecutionGatewayException(
-                400,
-                "INVALID_EXPIRATION",
-                f"Transaction '{tx.transaction_id}' has an invalid expiration timestamp.",
-            )
+        """Strictly verifies TTL expiry on BOTH tx.expires_at and tx.plan.expires_at.
+        Never swallows parse errors or ExecutionGatewayException.
+        """
+        candidates = []
+        if tx.expires_at:
+            candidates.append(tx.expires_at)
+        if tx.plan and tx.plan.expires_at and tx.plan.expires_at != tx.expires_at:
+            candidates.append(tx.plan.expires_at)
+        now_dt = datetime.now(timezone.utc)
+        for raw_exp in candidates:
+            try:
+                exp_dt = datetime.fromisoformat(str(raw_exp).replace("Z", "+00:00"))
+                if exp_dt.tzinfo is None:
+                    exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+            except (ValueError, TypeError) as parse_err:
+                self.tx_repo.update_status(
+                    tx.transaction_id,
+                    tenant_id,
+                    TransactionStatus.FAILED,
+                    failure_reason=f"Invalid expiration timestamp: {parse_err}",
+                    failure_code="INVALID_EXPIRATION",
+                )
+                raise ExecutionGatewayException(
+                    400,
+                    "INVALID_EXPIRATION",
+                    f"Transaction '{tx.transaction_id}' has an invalid expiration timestamp.",
+                )
 
-        if datetime.now(timezone.utc) > exp_dt:
-            self.tx_repo.update_status(
-                tx.transaction_id,
-                tenant_id,
-                TransactionStatus.EXPIRED,
-                failure_reason="TTL expired",
-                failure_code="TRANSACTION_EXPIRED",
-            )
-            tx.status = TransactionStatus.EXPIRED
-            raise ExecutionGatewayException(
-                400,
-                "TRANSACTION_EXPIRED",
-                f"Transaction '{tx.transaction_id}' expired at {tx.expires_at}.",
-            )
+            if now_dt > exp_dt:
+                self.tx_repo.update_status(
+                    tx.transaction_id,
+                    tenant_id,
+                    TransactionStatus.EXPIRED,
+                    failure_reason="TTL expired",
+                    failure_code="TRANSACTION_EXPIRED",
+                )
+                tx.status = TransactionStatus.EXPIRED
+                raise ExecutionGatewayException(
+                    400,
+                    "TRANSACTION_EXPIRED",
+                    f"Transaction '{tx.transaction_id}' expired at {raw_exp}.",
+                )
 
     # =========================================================================
     # ACTION EXECUTION PIPELINE

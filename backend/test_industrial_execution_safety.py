@@ -285,21 +285,26 @@ class TestIndustrialExecutionSafety(unittest.TestCase):
     # 3. ZERO-ROW UPDATES FAIL CLOSED (P1)
     def test_03_zero_row_updates_never_fake_success(self):
         self._connect_rw()
+        # Add an ACTIVE line with NO schedule/plan rows so zero-row UPDATE path is directly exercised
+        with sqlite3.connect(self.op_db) as conn:
+            conn.execute("INSERT INTO production_lines VALUES ('L-NOSCHED', 'ACTIVE')")
+            conn.commit()
         cases = [
-            (ActionType.ADJUST_REORDER_POINT, ResourceType.SKU, "NO-SKU", {"sku": "NO-SKU", "new_reorder_point": 10}),
-            (ActionType.MOVE_INVENTORY, ResourceType.SKU, "NO-SKU", {"sku": "NO-SKU", "target_location": "B-2"}),
-            (ActionType.RESCHEDULE_PRODUCTION, ResourceType.PRODUCTION_LINE, "NO-LINE", {"line_id": "NO-LINE", "shift_hours": 8}),
-            (ActionType.CHANGE_PRODUCTION_PLAN, ResourceType.PRODUCTION_PLAN, "NO-PLAN", {"production_plan_id": "NO-PLAN", "target_units": 500}),
-            (ActionType.UPDATE_SUPPLIER_ORDER, ResourceType.ORDER, "NO-PO", {"order_id": "NO-PO", "new_delivery_date": "2027-01-01"}),
-            (ActionType.ESCALATE_INCIDENT, ResourceType.INCIDENT, "NO-INC", {"incident_id": "NO-INC", "escalation_level": "LEVEL_3"}),
-            (ActionType.UPDATE_SLA_PRIORITY, ResourceType.SLA, "NO-SLA", {"sla_id": "NO-SLA", "new_priority": "P1"}),
+            (ActionType.ADJUST_REORDER_POINT, ResourceType.SKU, "NO-SKU", {"sku": "NO-SKU", "new_reorder_point": 10}, "TARGET_NOT_FOUND"),
+            (ActionType.MOVE_INVENTORY, ResourceType.SKU, "NO-SKU", {"sku": "NO-SKU", "target_location": "B-2"}, "TARGET_NOT_FOUND"),
+            (ActionType.RESCHEDULE_PRODUCTION, ResourceType.PRODUCTION_LINE, "NO-LINE", {"line_id": "NO-LINE", "shift_hours": 8}, "PRECONDITION_FAILED"),
+            (ActionType.RESCHEDULE_PRODUCTION, ResourceType.PRODUCTION_LINE, "L-NOSCHED", {"line_id": "L-NOSCHED", "shift_hours": 8}, "TARGET_NOT_FOUND"),
+            (ActionType.CHANGE_PRODUCTION_PLAN, ResourceType.PRODUCTION_PLAN, "NO-PLAN", {"production_plan_id": "NO-PLAN", "line_id": "L-NOSCHED", "target_units": 500}, "TARGET_NOT_FOUND"),
+            (ActionType.UPDATE_SUPPLIER_ORDER, ResourceType.ORDER, "NO-PO", {"order_id": "NO-PO", "new_delivery_date": "2027-01-01"}, "TARGET_NOT_FOUND"),
+            (ActionType.ESCALATE_INCIDENT, ResourceType.INCIDENT, "NO-INC", {"incident_id": "NO-INC", "escalation_level": "LEVEL_3"}, "TARGET_NOT_FOUND"),
+            (ActionType.UPDATE_SLA_PRIORITY, ResourceType.SLA, "NO-SLA", {"sla_id": "NO-SLA", "new_priority": "P1"}, "TARGET_NOT_FOUND"),
         ]
-        for atype, rtype, rid, params in cases:
-            with self.subTest(action_type=atype.value):
+        for atype, rtype, rid, params, expected_code in cases:
+            with self.subTest(action_type=atype.value, resource_id=rid):
                 act = self._make_action(act_type=atype, res_type=rtype, res_id=rid, params=params)
                 with self.assertRaises(ExecutionGatewayException) as ctx:
                     self.gw.execute_action(act.action_id, self.pm_id)
-                self.assertEqual(ctx.exception.code, "TARGET_NOT_FOUND")
+                self.assertEqual(ctx.exception.code, expected_code)
 
     # 4. NO :MEMORY: FALLBACK + DB DISCONNECT AFTER AUTH (P0)
     def test_04_missing_readonly_and_disconnected_db_fail_closed(self):
@@ -309,17 +314,17 @@ class TestIndustrialExecutionSafety(unittest.TestCase):
         self.assertEqual(ctx_none.exception.status_code, 503)
         self.assertEqual(ctx_none.exception.code, "DB_CONNECTION_REQUIRED")
 
-        ro_ctx = self._connect_rw(mode=AccessMode.READ_ONLY)
+        self._connect_rw(mode=AccessMode.READ_ONLY)
         act_ro = self._make_action()
         with self.assertRaises(ExecutionGatewayException) as ctx_ro:
             self.gw.execute_action(act_ro.action_id, self.pm_id)
         self.assertEqual(ctx_ro.exception.status_code, 403)
         self.assertEqual(ctx_ro.exception.code, "DB_READ_ONLY")
-        self.conn_reg.remove(ro_ctx.tenant_id, ro_ctx.workspace_id, ro_ctx.session_id, ro_ctx.connection_id)
+        self.conn_reg.clear()
 
         # Disconnect engine after registration (simulates DB drop between auth & write)
-        rw_ctx = self._connect_rw()
-        self.conn_mgr._engine_pool.pop(rw_ctx.get_scoped_key(), None)
+        self._connect_rw()
+        self.conn_mgr._engine_pool.clear()
         act_drop = self._make_action()
         with self.assertRaises(ExecutionGatewayException) as ctx_drop:
             self.gw.execute_action(act_drop.action_id, self.pm_id)
@@ -441,8 +446,12 @@ class TestIndustrialExecutionSafety(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_mumbai'").fetchone()[0], 73)
             self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_pune'").fetchone()[0], 20)
 
-        # Missing or wildcard plant_id rejected
-        for bad_plant in ("", "*"):
+        # Empty string plant_id rejected at schema boundary (defense in depth)
+        with self.assertRaises(Exception):
+            ActionTarget(resource_type=ResourceType.SKU, resource_id="SKU-1", plant_id="")
+
+        # Missing (None) or wildcard '*' plant_id rejected at Execution Gateway
+        for bad_plant in (None, "*"):
             act_bp = self._make_action(plant_id=bad_plant)
             with self.assertRaises(ExecutionGatewayException) as ctx:
                 self.gw.execute_action(act_bp.action_id, self.pm_id)
