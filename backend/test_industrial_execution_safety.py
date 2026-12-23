@@ -212,7 +212,10 @@ class TestIndustrialExecutionSafety(unittest.TestCase):
         self._connect_rw()
         act = self._make_action()
         tx, _ = self.tx_svc.plan_transaction(act.action_id, self.op_id)
-        tx.expires_at = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
+        expired_iso = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
+        tx.expires_at = expired_iso
+        tx.plan.expires_at = expired_iso
+        tx.plan.transaction_plan_hash = tx.plan.compute_hash()
         tx.status = TransactionStatus.READY
         self.tx_repo.save(tx)
 
@@ -228,6 +231,8 @@ class TestIndustrialExecutionSafety(unittest.TestCase):
         act2 = self._make_action()
         tx2, _ = self.tx_svc.plan_transaction(act2.action_id, self.op_id)
         tx2.expires_at = "not-a-timestamp"
+        tx2.plan.expires_at = "not-a-timestamp"
+        tx2.plan.transaction_plan_hash = tx2.plan.compute_hash()
         tx2.status = TransactionStatus.READY
         self.tx_repo.save(tx2)
         with self.assertRaises(ExecutionGatewayException) as ctx2:
@@ -544,10 +549,14 @@ class TestIndustrialExecutionSafety(unittest.TestCase):
         # Expired transaction cannot be approved
         act_exp = self._make_action(requires_approval=True, risk=RiskLevel.HIGH)
         tx_exp, _ = self.tx_svc.plan_transaction(act_exp.action_id, self.op_id)
-        tx_exp.expires_at = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+        past_iso = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+        tx_exp.expires_at = past_iso
+        tx_exp.plan.expires_at = past_iso
+        tx_exp.plan.transaction_plan_hash = tx_exp.plan.compute_hash()
         self.tx_repo.save(tx_exp)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValueError) as ctx_exp:
             self.tx_svc.approve_transaction(tx_exp.transaction_id, self.pm_id)
+        self.assertIn("TRANSACTION_EXPIRED", str(ctx_exp.exception))
 
     # 14. SCOPED DURABLE IDEMPOTENCY ACROSS INSTANCES (P1)
     def test_14_durable_scoped_idempotency(self):
