@@ -446,16 +446,23 @@ class TestIndustrialExecutionSafety(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_mumbai'").fetchone()[0], 73)
             self.assertEqual(conn.execute("SELECT reorder_point FROM inventory WHERE sku='SKU-1' AND plant_id='plant_pune'").fetchone()[0], 20)
 
-        # Empty string plant_id rejected at schema boundary (defense in depth)
-        with self.assertRaises(Exception):
-            ActionTarget(resource_type=ResourceType.SKU, resource_id="SKU-1", plant_id="")
+        # Empty string and wildcard '*' plant_id rejected at schema boundary (defense in depth)
+        for bad_schema_plant in ("", "*"):
+            with self.assertRaises(Exception):
+                ActionTarget(resource_type=ResourceType.SKU, resource_id="SKU-1", plant_id=bad_schema_plant)
 
-        # Missing (None) or wildcard '*' plant_id rejected at Execution Gateway
-        for bad_plant in (None, "*"):
-            act_bp = self._make_action(plant_id=bad_plant)
-            with self.assertRaises(ExecutionGatewayException) as ctx:
-                self.gw.execute_action(act_bp.action_id, self.pm_id)
-            self.assertIn(ctx.exception.code, ("AUTHORIZATION_DENIED", "PLANT_SCOPE_REQUIRED"))
+        # Missing (None) plant_id rejected at Execution Gateway
+        act_none = self._make_action(plant_id=None)
+        with self.assertRaises(ExecutionGatewayException) as ctx_none:
+            self.gw.execute_action(act_none.action_id, self.pm_id)
+        self.assertIn(ctx_none.exception.code, ("AUTHORIZATION_DENIED", "PLANT_SCOPE_REQUIRED"))
+
+        # Even if a forged Action bypasses schema validation with plant_id='*', Execution Gateway rejects it
+        act_forged = self._make_action(plant_id="plant_mumbai")
+        act_forged.target = ActionTarget.model_construct(resource_type=ResourceType.SKU, resource_id="SKU-1", plant_id="*")
+        with self.assertRaises(ExecutionGatewayException) as ctx_wc:
+            self.gw._require_plant_id(act_forged, "inventory", True)
+        self.assertEqual(ctx_wc.exception.code, "PLANT_SCOPE_REQUIRED")
 
     # 10. SIMULATOR BLOCKED IN PRODUCTION (P0)
     def test_10_simulator_blocked_in_production(self):
