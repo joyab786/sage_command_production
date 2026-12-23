@@ -1276,6 +1276,7 @@ class TestPrompt35AServerAuthoritativeOutcomeStatus:
             roles=["PLANT_MANAGER"],
             permissions=["mission.create", "mission.read"],
             assigned_plants=["*"],
+            status="ACTIVE",
         )
         app.dependency_overrides[get_current_identity] = lambda: mgr
         try:
