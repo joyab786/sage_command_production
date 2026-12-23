@@ -167,6 +167,7 @@ class TestV3AutonomyFoundation(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         # PROPOSE_ACTION allowed with valid action context
@@ -295,6 +296,7 @@ class TestV3AutonomyFoundation(unittest.TestCase):
             roles=["administrator"],
             assigned_plants=["plant_01"],
             clearance_level=3,
+            status="ACTIVE",
         )
         decision = self.service.evaluate_autonomy(
             identity=identity,
@@ -331,6 +333,7 @@ class TestV3AutonomyFoundation(unittest.TestCase):
             roles=["administrator"],
             assigned_plants=["plant_01"],
             clearance_level=3,
+            status="ACTIVE",
         )
         decision = self.service.evaluate_autonomy(
             identity=identity,
@@ -402,6 +405,7 @@ class TestV3AutonomyFoundation(unittest.TestCase):
             roles=["administrator"],
             assigned_plants=["plant_01"],
             clearance_level=3,
+            status="ACTIVE",
         )
         decision = self.service.evaluate_autonomy(
             identity=identity,
@@ -466,6 +470,7 @@ class TestV3AutonomyFoundation(unittest.TestCase):
             roles=["administrator"],
             assigned_plants=["plant_01"],
             clearance_level=3,
+            status="ACTIVE",
         )
 
         for cap in ["EXECUTE_SQL", "EXECUTE_COMMAND", "CONTROL_PLC", "CONTROL_SCADA"]:
@@ -503,6 +508,7 @@ class TestV3AutonomyFoundation(unittest.TestCase):
             roles=["administrator"],
             assigned_plants=["plant_01"],
             clearance_level=3,
+            status="ACTIVE",
         )
         decision = self.service.evaluate_autonomy(
             identity=identity,
@@ -523,6 +529,7 @@ class TestV3AutonomyFoundation(unittest.TestCase):
             roles=["administrator"],
             assigned_plants=["plant_01"],
             clearance_level=3,
+            status="ACTIVE",
         )
         decision = self.service.evaluate_autonomy(
             identity=identity,
@@ -624,6 +631,7 @@ class TestV3AutonomyFoundation(unittest.TestCase):
             roles=["administrator"],
             assigned_plants=["plant_01"],
             clearance_level=3,
+            status="ACTIVE",
         )
 
         decision = self.service.evaluate_autonomy(
@@ -665,6 +673,7 @@ class TestV3AutonomyFoundation(unittest.TestCase):
             roles=["operator"],
             assigned_plants=["plant_01"],
             clearance_level=1,
+            status="ACTIVE",
         )
 
         # Run propose_action within this agent's autonomy context
@@ -705,6 +714,7 @@ class TestV3AutonomyFoundation(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         with active_autonomy_context(subject_id=subject_id, identity=manager_identity):
@@ -810,6 +820,7 @@ class TestV3AutonomyFoundation(unittest.TestCase):
             roles=["manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
         decision = self.service.evaluate_autonomy(
             identity=identity,
@@ -929,6 +940,7 @@ class TestV3AutonomyPrompt38ACorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         # Client submits risk_level="LOW" for RESCHEDULE_PRODUCTION (classified as HIGH)
@@ -976,6 +988,7 @@ class TestV3AutonomyPrompt38ACorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         # 1. Unregistered action type -> fails closed to REQUIRES_REVIEW (RISK_UNKNOWN)
@@ -1150,6 +1163,7 @@ class TestV3AutonomyPrompt38ACorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
         scope_no_session = AutonomyScope(
             tenant_id="tenant_default",
@@ -1198,6 +1212,7 @@ class TestV3AutonomyPrompt38ACorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
         scope_beta = AutonomyScope(
             tenant_id="tenant_default",
@@ -1224,6 +1239,7 @@ class TestV3AutonomyPrompt38ACorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
         scope_alpha = AutonomyScope(
             tenant_id="tenant_default",
@@ -1267,6 +1283,7 @@ class TestV3AutonomyPrompt38ACorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         # Force database persistence to fail with an OperationalError
@@ -1376,6 +1393,7 @@ class TestV3AutonomyPrompt38ACorrections(unittest.TestCase):
             roles=["viewer"],
             assigned_plants=["plant_01"],
             clearance_level=1,
+            status="ACTIVE",
         )
 
         decision = self.service.evaluate_autonomy(
@@ -1513,6 +1531,7 @@ class TestV3AutonomyPrompt38ACorrections(unittest.TestCase):
             workspace_id="workspace_default",
             roles=["administrator"],
             clearance_level=3,
+            status="ACTIVE",
         )
         for exec_cap in ["EXECUTE_SQL", "EXECUTE_COMMAND", "CONTROL_PLC"]:
             dec = self.service.evaluate_autonomy(
@@ -1577,6 +1596,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         # Omit all action details
@@ -1616,6 +1636,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         decision = self.service.evaluate_autonomy(
@@ -1657,6 +1678,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         decision = self.service.evaluate_autonomy(
@@ -1696,6 +1718,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             workspace_id="workspace_default",
             roles=["operator", "manager"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         scope_no_target = AutonomyScope(
@@ -1743,6 +1766,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         for cap in ["OBSERVE_TELEMETRY", "ANALYZE_EVIDENCE"]:
@@ -1785,6 +1809,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         scope_with_spoofed_session = AutonomyScope(
@@ -1831,6 +1856,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         scope_beta = AutonomyScope(
@@ -1876,6 +1902,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         scope_attempt = AutonomyScope(
@@ -1923,6 +1950,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             roles=["OPERATOR", "PLANT_MANAGER"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         for cap in ["VALIDATE_ACTION", "PREPARE_APPROVAL_PACKAGE", "REQUEST_HUMAN_REVIEW"]:
@@ -1980,6 +2008,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             roles=["operator"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         decision = self.service.evaluate_autonomy(
@@ -2034,6 +2063,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         decision = self.service.evaluate_autonomy(
@@ -2091,6 +2121,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         decision = self.service.evaluate_autonomy(
@@ -2148,6 +2179,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         decision = self.service.evaluate_autonomy(
@@ -2208,6 +2240,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         # Caller attempts to submit understated cost_estimate_usd=50.0
@@ -2251,6 +2284,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         # Evaluating without cost
@@ -2283,6 +2317,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             workspace_id="workspace_default",
             roles=["guest"],  # Not an authorized role
             clearance_level=1,
+            status="ACTIVE",
         )
 
         with self.assertRaises(AutonomyRepositoryError):
@@ -2296,6 +2331,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             workspace_id="workspace_default",
             roles=["guest"],
             clearance_level=1,
+            status="ACTIVE",
         )
 
         mock_decision = MagicMock()
@@ -2314,6 +2350,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             workspace_id="workspace_default",
             roles=["guest"],
             clearance_level=1,
+            status="ACTIVE",
         )
 
         with patch("services.authorization_service.authorization_service.evaluate", side_effect=RuntimeError("Authorization DB connection timeout")):
@@ -2344,6 +2381,7 @@ class TestV3AutonomyPrompt38BCorrections(unittest.TestCase):
             roles=["operator", "manager"],
             assigned_plants=["plant_01"],
             clearance_level=2,
+            status="ACTIVE",
         )
 
         with patch("services.authorization_service.authorization_service.evaluate", side_effect=RuntimeError("Authz network failure")):
@@ -2418,6 +2456,7 @@ class TestV3AutonomyPrompt38CCorrections(unittest.TestCase):
             roles=roles or ["operator", "manager"],
             assigned_plants=plants or ["plant_01"],
             clearance_level=clearance,
+            status="ACTIVE",
         )
 
     def _create_grant(
@@ -3037,6 +3076,7 @@ class TestV3ActionToolIdentityAndScopePrompt38D(unittest.TestCase):
             roles=roles or ["operator", "manager"],
             assigned_plants=plants if plants is not None else ["plant_01"],
             clearance_level=clearance,
+            status="ACTIVE",
         )
 
     def _create_grant(
@@ -3641,6 +3681,7 @@ class TestV3Prompt38ESessionWorkspaceAndErrorDisclosure(unittest.TestCase):
             roles=roles or ["operator", "manager"],
             assigned_plants=plants if plants is not None else ["plant_01"],
             clearance_level=clearance,
+            status="ACTIVE",
         )
 
     def _create_stored_action(

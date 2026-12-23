@@ -307,6 +307,7 @@ class TestV3AuthorizationArchitecture(unittest.TestCase):
             user_id="admin_root",
             tenant_id="tenant_default",
             roles=["ADMINISTRATOR"],
+            assigned_plants=["plant_01"],
             status=UserStatus.ACTIVE
         )
         scope = AuthorizationScope(tenant_id="tenant_default", plant_id="plant_01")

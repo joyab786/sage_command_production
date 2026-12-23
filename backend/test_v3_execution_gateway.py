@@ -134,28 +134,36 @@ class TestV3ExecutionGateway(unittest.TestCase):
             roles=["OPERATOR"],
             tenant_id=self.tenant_id,
             session_id=self.session_id,
-            workspace_id=self.workspace_id
+            workspace_id=self.workspace_id,
+            assigned_plants=["plant_mumbai"],
+            status="ACTIVE"
         )
         self.identity_pm = Identity(
             user_id="pm_eg_01",
             roles=["PLANT_MANAGER"],
             tenant_id=self.tenant_id,
             session_id=self.session_id,
-            workspace_id=self.workspace_id
+            workspace_id=self.workspace_id,
+            assigned_plants=["plant_mumbai"],
+            status="ACTIVE"
         )
         self.identity_admin = Identity(
             user_id="admin_eg_01",
             roles=["ADMINISTRATOR"],
             tenant_id=self.tenant_id,
             session_id=self.session_id,
-            workspace_id=self.workspace_id
+            workspace_id=self.workspace_id,
+            assigned_plants=["plant_mumbai"],
+            status="ACTIVE"
         )
         self.identity_attacker = Identity(
             user_id="attacker_01",
             roles=["OPERATOR"],
             tenant_id="tenant_evil_corp",
             session_id="session_evil",
-            workspace_id=self.workspace_id
+            workspace_id=self.workspace_id,
+            assigned_plants=["plant_mumbai"],
+            status="ACTIVE"
         )
 
         # Clear store and gateway caches

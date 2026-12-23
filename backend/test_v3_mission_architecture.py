@@ -161,6 +161,7 @@ def operator_identity():
         ],
         assigned_plants=["plant_01"],
         session_id="session_op_1",
+        status="ACTIVE",
     )
 
 
@@ -183,6 +184,7 @@ def plant_manager_identity():
         ],
         assigned_plants=["*"],
         session_id="session_mgr_1",
+        status="ACTIVE",
     )
 
 
@@ -197,6 +199,7 @@ def unauthorized_plant_identity():
         permissions=["mission.read", "mission.create"],
         assigned_plants=["plant_99"],
         session_id="session_op_99",
+        status="ACTIVE",
     )
 
 
@@ -210,6 +213,7 @@ def cross_tenant_identity():
         roles=["OPERATOR"],
         permissions=["mission.read"],
         assigned_plants=["*"],
+        status="ACTIVE",
     )
 
 
@@ -223,6 +227,7 @@ def cross_workspace_identity():
         roles=["OPERATOR"],
         permissions=["mission.read"],
         assigned_plants=["*"],
+        status="ACTIVE",
     )
 
 
