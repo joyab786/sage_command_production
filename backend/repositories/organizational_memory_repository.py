@@ -76,6 +76,7 @@ except (ImportError, ModuleNotFoundError):
 logger = logging.getLogger("organizational_memory_repository")
 
 
+# Monotonic numeric rank used to compare caller clearance against document/memory classification.
 # Classification hierarchy ranking for clearance checks
 CLASSIFICATION_HIERARCHY: Dict[ClassificationLevel, int] = {
     ClassificationLevel.PUBLIC: 1,
@@ -104,6 +105,7 @@ class OrganizationalMemoryRepository:
         return conn
 
     def _init_db(self) -> None:
+        # Migrate legacy tables (if present) before creating missing tables and indexes.
         with self._lock:
             with self._get_connection() as conn:
                 self._migrate_schema_if_needed(conn)

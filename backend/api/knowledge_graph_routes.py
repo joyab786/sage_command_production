@@ -57,6 +57,7 @@ router = APIRouter(prefix="/api/v3/knowledge-graph", tags=["Operational Knowledg
 
 def enforce_rate_limit(user_id: str):
     """Enforces sliding-window rate limiting for protected graph queries."""
+    # Blocks excessive graph traversal calls per authenticated user with HTTP 429.
     allowed, _ = rate_limiter.is_allowed(user_id)
     if not allowed:
         raise HTTPException(

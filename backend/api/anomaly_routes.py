@@ -37,6 +37,7 @@ except ImportError:
 
 router = APIRouter(prefix="/api/v3/anomalies", tags=["v3-anomalies"])
 
+# Wire up the read-only dependency stack: Ontology -> Knowledge Graph -> Digital Twin -> Data Quality -> Anomaly Detection.
 # Dependency setup
 anomaly_repo = AnomalyRepository()
 ont_repo = SQLiteOntologyRepository()
@@ -56,6 +57,7 @@ async def list_anomalies(
     identity: Identity = Depends(require_permission("anomaly.read"))
 ):
     """Retrieve anomalies detected within the tenant."""
+    # Hard cap prevents callers from requesting unbounded anomaly lists.
     if limit > 500:
         limit = 500 # Bounded resource limit
     anomalies = anomaly_svc.get_detections(identity, limit=limit)

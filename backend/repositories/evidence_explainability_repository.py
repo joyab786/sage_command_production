@@ -54,6 +54,7 @@ except ModuleNotFoundError:
         EvidenceProvenance,
     )
 
+# Hard cap on query page size so explainability scans remain bounded.
 _SCHEMA_VERSION = "1.0"
 _MAX_QUERY_LIMIT = min(SAGE_EXPLAINABILITY_MAX_EXPLANATIONS, 200)
 
@@ -79,6 +80,7 @@ class EvidenceExplainabilityRepository:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
 
+            # Four normalized tables: explanations -> evidence records, lineage edges, and audit ledger.
             # 1. evidence_explanations
             conn.execute(
                 """

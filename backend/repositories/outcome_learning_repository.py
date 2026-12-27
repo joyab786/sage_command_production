@@ -128,6 +128,7 @@ class OutcomeLearningRepository:
 
     def _get_connection(self) -> sqlite3.Connection:
         """Returns SQLite connection with WAL mode and foreign keys enabled."""
+        # 30s busy_timeout tolerates brief writer contention across concurrent threads/processes.
         conn = sqlite3.connect(self._db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode = WAL")
@@ -139,7 +140,7 @@ class OutcomeLearningRepository:
     def _init_db(self):
         """Creates tables, indices, and constraints for Prompt 39."""
         with self._lock, self._get_connection() as conn:
-            # 1. Prediction Snapshots Table
+            # 1. Prediction Snapshots Table (immutable expectations stored before outcomes arrive)
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS prediction_snapshots (
                     prediction_id TEXT NOT NULL,

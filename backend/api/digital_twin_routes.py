@@ -58,6 +58,7 @@ async def get_twin_entity(
     identity: Identity = Depends(require_permission("digital_twin.read")),
 ):
     """Get current Digital Twin state for an entity."""
+    # Pass server-verified tenant, workspace, and full identity so service enforces plant scope.
     try:
         twin = digital_twin_service.get_twin_entity(
             tenant_id=identity.tenant_id,

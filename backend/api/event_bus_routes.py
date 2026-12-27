@@ -15,6 +15,7 @@ except (ImportError, ModuleNotFoundError):
 
 router = APIRouter(prefix="/api/v3/event-bus", tags=["event_bus"])
 
+# FastAPI dependency exposing the active EventBus's delivery/dead-letter repository.
 def get_delivery_repo(bus: EventBus = Depends(get_event_bus)) -> EventDeliveryRepository:
     return bus.repository
 

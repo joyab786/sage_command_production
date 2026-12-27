@@ -24,6 +24,7 @@ class SupplierRiskAnalyzeRequest(BaseModel):
     observations: List[Dict[str, Any]] = Field(default_factory=list, description="Raw observations for deterministic calculation")
 
 def _authorize_supplier_risk(identity: Identity, permission: str, data_mode: str = "HISTORICAL") -> None:
+    # Centralized RBAC/ABAC check converting FastAPI Identity into AuthorizationContext.
     user_identity = identity.to_user_identity() if hasattr(identity, "to_user_identity") else identity
     scope = AuthorizationScope(tenant_id=user_identity.tenant_id, workspace_id=user_identity.workspace_id)
     ctx = AuthorizationContext(

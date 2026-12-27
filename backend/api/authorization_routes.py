@@ -79,6 +79,7 @@ async def check_authorization(
     if not allowed:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded.")
 
+    # Derive authoritative caller attributes from the verified session identity, never from the body.
     # 2. Build canonical authorization context
     user_identity = identity.to_user_identity()
     context = AuthorizationContext(

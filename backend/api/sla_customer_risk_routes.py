@@ -89,6 +89,7 @@ async def get_customer_summary(
     tenant_id = user.tenant_id
     workspace_id = user.workspace_id
     
+    # Cap requested limit at 100 to avoid unbounded historical SLA scans.
     # Cap limit to bounded config
     if limit > 100:
         limit = 100

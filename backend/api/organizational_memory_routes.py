@@ -87,6 +87,7 @@ async def create_memory_draft(
     Requires 'memory.write' permission.
     Server-derives tenant and workspace scope; enforces epistemic validations.
     """
+    # Map domain errors to HTTP 403/422 without leaking raw exception details on 500s.
     try:
         return organizational_memory_service.create_draft(request, user)
     except PermissionError as pe:

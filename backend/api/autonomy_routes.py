@@ -85,6 +85,7 @@ router = APIRouter(prefix="/api/v3/autonomy", tags=["Autonomy & Guarded Delegati
 # 1. CAPABILITY REGISTRY & LEVEL STATUS
 # =============================================================================
 
+# Read-only discovery endpoint exposing the static autonomy capability catalog.
 @router.get("/capabilities", response_model=List[AutonomyCapabilityDefinition])
 def list_capabilities(
     identity: Identity = Depends(get_current_identity)

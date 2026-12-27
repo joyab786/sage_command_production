@@ -49,6 +49,7 @@ router = APIRouter(
     tags=["Decision Engine Foundation"],
 )
 
+# Upper and default bounds for list endpoints to prevent unbounded result scans.
 _MAX_LIST_LIMIT = 200
 _DEFAULT_LIST_LIMIT = 50
 

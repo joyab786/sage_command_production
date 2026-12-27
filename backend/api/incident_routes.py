@@ -12,6 +12,7 @@ from services.incident_service import IncidentService
 
 router = APIRouter(prefix="/api/v3/incidents", tags=["V3 Incidents"])
 
+# Initialize router-scoped incident repository and optional event repository bridge.
 # Use a singleton pattern similar to other domains, or initialize directly for the router
 repo = IncidentRepository()
 try:

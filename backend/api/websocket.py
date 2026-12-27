@@ -68,6 +68,8 @@ def _verify_ws_live_identity(identity: Identity, bypass_cache: bool = False):
 
     Returns (ok: bool, close_code: int, reason_code: str).
     """
+    # Always reject expired tokens; in production JWT mode, also re-check persistent revocation
+    # and refresh server-authoritative roles/plants/clearance on the open WebSocket identity.
     if identity.token_exp is not None and time.time() >= identity.token_exp:
         return False, 1008, "TOKEN_EXPIRED"
     if not (auth_mod.IS_PRODUCTION and identity.authentication_method == "jwt"):

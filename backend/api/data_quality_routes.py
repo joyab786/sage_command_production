@@ -33,6 +33,7 @@ except ImportError:
 
 router = APIRouter(prefix="/api/v3/data-quality", tags=["v3-data-quality"])
 
+# Wire up the read-only dependency stack backing data-quality inspection and assessment triggers.
 # Shared service instances for the router
 dq_repo = DataQualityRepository()
 ont_svc = OntologyService(SQLiteOntologyRepository())

@@ -83,9 +83,12 @@ except ModuleNotFoundError:
     )
 
 
+# PostgreSQL pub/sub channel and fixed advisory lock ID coordinating multi-worker
+# cache invalidation and single-runner cleanup sweeps across replicas.
 PG_REVOCATION_NOTIFY_CHANNEL = "sage_auth_revoked"
 PG_CLEANUP_ADVISORY_LOCK_ID = 739104216
 
+# Case-insensitive substrings stripped before writing revocation event payloads to auth_audit_outbox.
 _SENSITIVE_KEY_MARKERS = ("token", "secret", "password", "authorization", "cookie", "api_key")
 
 
@@ -103,6 +106,7 @@ def _redact_outbox_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _parse_json_value(value: Any, default: Any) -> Any:
+    # Handles both native JSON/JSONB values (PostgreSQL) and serialized strings (SQLite).
     if value is None:
         return default
     if isinstance(value, (list, dict)):

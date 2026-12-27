@@ -77,6 +77,7 @@ async def assess_confidence_uncertainty(
             detail="Tenant boundary violation: cannot assess entities in a different tenant partition.",
         )
 
+    # Fail closed if caller targets an unauthorized plant or has no plant assignments at all.
     # Plant scope enforcement
     if request.plant_id and not is_plant_authorized(user, request.plant_id):
         raise HTTPException(

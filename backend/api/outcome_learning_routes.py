@@ -86,6 +86,7 @@ router = APIRouter(
 # REQUEST SCHEMAS
 # =============================================================================
 
+# Request contract for deterministic prediction-vs-outcome comparison (supports idempotent retries).
 class EvaluationRequest(BaseModel):
     """Request payload to evaluate a prediction against an observed outcome."""
     prediction_id: str = Field(..., max_length=128)

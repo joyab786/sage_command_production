@@ -77,6 +77,7 @@ async def analyze_financial_impact(
     if user.tenant_id != request.tenant_id:
         raise HTTPException(status_code=403, detail="Tenant boundary violation.")
 
+    # Default to current UTC timestamp (Z suffix) when caller omits assessment_timestamp.
     assessment_timestamp = request.assessment_timestamp or datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
     assessment = financial_impact_service.analyze(

@@ -55,6 +55,7 @@ router = APIRouter(
     tags=["Sustainability Intelligence"],
 )
 
+# Bounded pagination defaults for sustainability assessment listings.
 _MAX_LIST_LIMIT = 200
 _DEFAULT_LIST_LIMIT = 50
 

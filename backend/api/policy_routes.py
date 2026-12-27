@@ -61,6 +61,7 @@ except ModuleNotFoundError:
 router = APIRouter(prefix="/api/v3/policies", tags=["Policy Engine V3"])
 
 
+# Uniform error envelope shared across all policy endpoints.
 def policy_error_response(
     status_code: int,
     code: str,

@@ -16,6 +16,7 @@ except (ImportError, ModuleNotFoundError):
 
 router = APIRouter(prefix="/api/v3/rca", tags=["RCA"])
 
+# Default singleton repository and service (scopes analyses to caller's first assigned plant when present).
 # Default singleton repository and service
 repo = RcaRepository()
 service = RcaService(repository=repo)

@@ -58,6 +58,7 @@ router = APIRouter(prefix="/api/v3/ontology", tags=["Industrial Ontology"])
 
 
 def enforce_rate_limit(user_id: str):
+    # Enforces per-user sliding-window throttling on ontology reads/mutations.
     allowed, _ = rate_limiter.is_allowed(user_id)
     if not allowed:
         raise HTTPException(

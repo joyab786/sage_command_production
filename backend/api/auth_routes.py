@@ -91,6 +91,8 @@ class SuspendUserRequest(BaseModel):
 
 
 def _set_auth_cookies(response: Response, access_token: str, refresh_token: Optional[str], expires_in: int) -> str:
+    # Issue HttpOnly access/refresh cookies plus a readable double-submit CSRF cookie.
+    # Refresh cookie is path-scoped strictly to /api/v3/auth/refresh to limit exposure.
     csrf_token = generate_csrf_token()
     secure_flag = bool(auth_mod.IS_PRODUCTION)
     response.set_cookie(

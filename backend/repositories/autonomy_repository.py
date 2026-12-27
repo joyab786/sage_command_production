@@ -102,6 +102,7 @@ class AutonomyRepository:
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
+        # WAL enables concurrent readers while foreign_keys enforces referential integrity.
         conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode = WAL")
@@ -115,6 +116,8 @@ class AutonomyRepository:
                 self._create_tables_and_indexes(conn)
 
     def _create_tables_and_indexes(self, conn: sqlite3.Connection) -> None:
+        # Composite PK (tenant_id, grant_id) enforces hard tenant partitioning on autonomy grants;
+        # autonomy_revisions stores immutable snapshots for auditability and optimistic locking.
         conn.execute("""
             CREATE TABLE IF NOT EXISTS autonomy_grants (
                 grant_id TEXT NOT NULL,

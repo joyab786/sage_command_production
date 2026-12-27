@@ -26,6 +26,7 @@ router = APIRouter(prefix="/v3/blast-radius", tags=["Blast-Radius Intelligence"]
 
 def _safe_authz_detail(reason: object) -> str:
     """Serialize authorization denial reasons safely as JSON strings."""
+    # Guards against non-string mock objects leaking into FastAPI JSON error responses.
     if isinstance(reason, str) and reason.strip():
         return reason
     return "Authorization denied."

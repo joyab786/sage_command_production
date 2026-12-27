@@ -97,6 +97,8 @@ class SOPRAGRepository:
                     )
                 """)
 
+                # Composite foreign key binds each chunk to the exact (document_id, tenant_id, version)
+                # row so chunks can never orphan or leak across tenants/versions.
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS sop_chunks (
                         chunk_id TEXT PRIMARY KEY,

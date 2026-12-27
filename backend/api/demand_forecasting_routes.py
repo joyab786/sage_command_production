@@ -47,6 +47,7 @@ class EvaluateResponse(BaseModel):
     evaluation: ForecastEvaluation
 
 def _authorize(identity: Identity, permission: str, scope: AuthorizationScope):
+    # Evaluates explicit RBAC/ABAC capability via authorization_service; raises 403 on DENY.
     user_ident = identity.to_user_identity() if hasattr(identity, "to_user_identity") else identity
     ctx = AuthorizationContext(
         identity=user_ident,

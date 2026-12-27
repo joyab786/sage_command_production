@@ -73,6 +73,7 @@ async def explain_target(
     Generates a deterministic explanation for an analytical conclusion or decision recommendation.
     ANALYTICAL EXPLAINABILITY ONLY.
     """
+    # Reject cross-tenant requests and callers without authorized plant scope (fail-closed).
     # Strict tenant isolation
     if user.tenant_id != request.tenant_id:
         raise HTTPException(

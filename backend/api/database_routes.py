@@ -93,6 +93,7 @@ def error_json_response(
             "message": message
         }
     }
+    # Attach Retry-After header on 429 rate-limit responses when supplied by the limiter.
     headers = {}
     if retry_after is not None:
         headers["Retry-After"] = str(retry_after)

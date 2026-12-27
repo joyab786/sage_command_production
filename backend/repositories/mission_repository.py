@@ -114,6 +114,8 @@ class MissionRepository:
                 self._create_tables_and_indexes(conn)
 
     def _create_tables_and_indexes(self, conn: sqlite3.Connection) -> None:
+        # Composite PK (tenant_id, workspace_id, mission_id) prevents cross-tenant or cross-workspace
+        # ID collisions; mission_revisions keeps immutable snapshots of every edited revision.
         conn.execute("""
             CREATE TABLE IF NOT EXISTS missions (
                 mission_id TEXT NOT NULL,

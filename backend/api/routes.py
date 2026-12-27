@@ -44,6 +44,7 @@ class LiveDBConnection(BaseModel):
     connection_string: str
 
 
+# Legacy endpoint using role-based `require_role("manager")` rather than V3 permission checks.
 @router.post("/trigger-anomaly")
 async def trigger_manual_anomaly(identity: Identity = Depends(require_role("manager"))):
     """Triggers an immediate factory anomaly for manual testing (Requires Manager role)."""

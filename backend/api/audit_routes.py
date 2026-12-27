@@ -41,6 +41,7 @@ router = APIRouter(prefix="/api/v3/audit", tags=["Audit & Decision Ledger"])
 
 
 def extract_request_id(x_request_id: Optional[str] = None) -> str:
+    # Sanitize caller-supplied X-Request-ID or mint a short unique correlation ID.
     if x_request_id:
         sanitized = re.sub(r"[^\w\-]", "", x_request_id)[:64]
         if sanitized:
@@ -76,6 +77,7 @@ async def query_events(
 ):
     req_id = extract_request_id(x_request_id)
 
+    # Rate limit before querying the audit ledger; workspace_id comes from server-verified identity.
     # Rate limiting
     allowed, _ = rate_limiter.is_allowed(identity.user_id)
     if not allowed:

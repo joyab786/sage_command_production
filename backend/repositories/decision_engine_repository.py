@@ -49,6 +49,7 @@ except ModuleNotFoundError:
         DecisionType,
     )
 
+# Hard cap on query page size so callers cannot request unbounded evaluation dumps.
 _SCHEMA_VERSION = "1.0"
 _MAX_QUERY_LIMIT = min(SAGE_DECISION_MAX_EVALUATIONS, 200)
 
@@ -170,6 +171,7 @@ class DecisionEngineRepository:
         Persists a complete DecisionEvaluation, its alternatives, evidence snapshots,
         and creates an immutable audit record in a single transaction.
         """
+        # Compute deterministic SHA-256 checksum over canonical sorted JSON before saving audit record.
         now_iso = datetime.now(timezone.utc).isoformat()
         eval_payload = evaluation.model_dump(mode="json")
         payload_str = json.dumps(eval_payload, sort_keys=True)

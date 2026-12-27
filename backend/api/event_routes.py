@@ -36,6 +36,7 @@ def get_event_repo() -> EventRepository:
     return EventRepository()
 
 def _get_authorized_plants(identity: Identity) -> set:
+    # Normalizes assigned_plants (list/set/tuple/str) into a stripped set; empty set fails closed.
     assigned = getattr(identity, "assigned_plants", None)
     if assigned is None:
         return set()

@@ -86,6 +86,7 @@ router = APIRouter(
 # POST /api/v3/missions - Create Mission Draft
 # ---------------------------------------------------------------------------
 
+# Mission creation endpoint (draft only — never grants execution authority).
 @router.post("", response_model=Mission, status_code=status.HTTP_201_CREATED)
 async def create_mission_draft(
     request: MissionCreateRequest,

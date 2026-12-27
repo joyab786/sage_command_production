@@ -88,6 +88,7 @@ router = APIRouter(
 # POST /api/v3/missions/{mission_id}/verifications - Request Verification
 # ---------------------------------------------------------------------------
 
+# Verification request endpoint (bounded evidence check only — never executes operational mutations).
 @router.post("", response_model=VerificationRun, status_code=status.HTTP_201_CREATED)
 async def request_mission_verification(
     mission_id: str,

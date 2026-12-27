@@ -46,6 +46,7 @@ router = APIRouter(
     tags=["Multimodal Sensor Fusion Intelligence"],
 )
 
+# Upper and default bounds for sensor fusion listing queries.
 _MAX_LIST_LIMIT = 200
 _DEFAULT_LIST_LIMIT = 50
 

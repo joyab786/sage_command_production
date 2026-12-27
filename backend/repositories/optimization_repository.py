@@ -132,6 +132,7 @@ class OptimizationRepository:
                 """
             )
 
+            # Lightweight inline migration preserving existing optimization_results rows from older DBs.
             # Ensure columns exist if table was created in an older run
             cursor = conn.execute("PRAGMA table_info(optimization_results)")
             existing_cols = {row[1] for row in cursor.fetchall()}

@@ -94,6 +94,7 @@ router = APIRouter(
 # POST /api/v3/sop-rag/documents/ingest
 # ---------------------------------------------------------------------------
 
+# Document ingestion endpoint gated by explicit `sop_rag.ingest` permission.
 @router.post("/documents/ingest", response_model=IngestionResult)
 async def ingest_sop_document(
     request: IngestionRequest,

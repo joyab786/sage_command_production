@@ -116,6 +116,8 @@ class VerificationRepository:
                 self._create_tables_and_indexes(conn)
 
     def _create_tables_and_indexes(self, conn: sqlite3.Connection) -> None:
+        # Composite PK/FK (tenant_id, workspace_id, verification_id) isolates verification runs
+        # and cascades deletions cleanly to child verification_findings rows.
         conn.execute("""
             CREATE TABLE IF NOT EXISTS verification_runs (
                 verification_id TEXT NOT NULL,

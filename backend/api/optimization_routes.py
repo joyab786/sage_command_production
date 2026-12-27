@@ -53,6 +53,7 @@ router = APIRouter(
     tags=["Optimization Intelligence"],
 )
 
+# Hard and default pagination bounds for optimization result listings.
 _MAX_LIST_LIMIT = 200
 _DEFAULT_LIST_LIMIT = 50
 

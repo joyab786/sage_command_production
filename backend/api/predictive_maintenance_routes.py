@@ -25,6 +25,7 @@ router = APIRouter(prefix="/v3/predictive-maintenance", tags=["Predictive Mainte
 
 def _safe_authz_detail(reason: object) -> str:
     """Serialize authorization denial reasons safely as JSON strings."""
+    # Prevents non-string mock objects from breaking FastAPI JSON error serialization.
     if isinstance(reason, str) and reason.strip():
         return reason
     return "Authorization denied."

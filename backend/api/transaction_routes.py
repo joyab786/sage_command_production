@@ -52,6 +52,8 @@ except ModuleNotFoundError:
     from backend.services.transaction_service import transaction_service, TransactionService
     from backend.services.execution_gateway import execution_gateway, ExecutionGatewayException
 
+# Note: module docstring above reflects the earlier pre-gateway baseline; execution_gateway
+# is now imported here for supervised /execute and /rollback endpoints.
 router = APIRouter(prefix="/api/v3/transactions", tags=["V3 Transactions"])
 
 

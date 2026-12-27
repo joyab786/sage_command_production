@@ -52,6 +52,7 @@ class ConfidenceUncertaintyRepository:
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
+        # WAL allows non-blocking reads; foreign_keys enables ON DELETE CASCADE for child rows.
         conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode = WAL")
@@ -142,7 +143,8 @@ class ConfidenceUncertaintyRepository:
         now_iso = datetime.now(timezone.utc).isoformat()
         with self._lock:
             with self._get_connection() as conn:
-                # Check for existing identical fingerprint within tenant
+                # Deduplicate identical input fingerprints within the same tenant while still
+                # recording a DEDUPLICATE_RETRIEVE audit entry for traceability.
                 cur = conn.execute(
                     "SELECT assessment_id, payload_json FROM confidence_assessments WHERE tenant_id = ? AND fingerprint = ?",
                     (result.tenant_id, result.fingerprint),

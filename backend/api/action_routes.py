@@ -91,6 +91,7 @@ router = APIRouter(prefix="/api/v3/actions", tags=["Structured Action API"])
 
 def extract_request_id(x_request_id: Optional[str] = None) -> str:
     """Extracts, sanitizes, or generates a correlation request identifier."""
+    # Strip non-word/hyphen characters and cap length so caller headers cannot inject logs.
     if x_request_id:
         sanitized = re.sub(r"[^\w\-]", "", x_request_id)[:64]
         if sanitized:
