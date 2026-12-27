@@ -86,6 +86,7 @@ ROUTING LOGIC RULE:
 
 Formulate your decision using structured output with `next_worker` and `delegation_message`.
 """
+    # Deterministic state-based fallback mirrors the prompt routing rules when structured LLM routing fails.
     try:
         decision = safe_llm_invoke(prompt, structured_schema=SupervisorDecision)
         if hasattr(decision, "next_worker"):

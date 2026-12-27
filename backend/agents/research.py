@@ -19,6 +19,7 @@ def web_researcher_node(state: SageOSState) -> Dict[str, Any]:
     strategies = state.get("generated_strategies", [])
     messages = state.get("messages", [])
     
+    # Walk messages in reverse to anchor search context on the latest human turn (ignoring intermediate AI notes).
     user_input = ""
     if messages:
         for msg in reversed(messages):

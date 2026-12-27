@@ -11,4 +11,5 @@ from backend.tools.search_tools import web_search_tool
 from backend.tools.db_tools import list_database_tables, query_database
 from backend.tools.inventory_tools import check_live_inventory
 
+# Canonical default tool bundle attached to the Copilot agent node.
 sage_tools = [list_database_tables, query_database, web_search_tool]

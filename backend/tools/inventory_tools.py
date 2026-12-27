@@ -20,7 +20,7 @@ def check_live_inventory(
         if not tables:
             return "No tables found in the current database. Please upload a dataset first."
         
-        # Try to find inventory-related tables and check for low stock
+        # Legacy scan helper: reads up to 5 rows per discovered table directly via db_manager (note: bypasses db_gateway).
         results = []
         for table in tables:
             try:

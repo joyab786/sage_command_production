@@ -109,6 +109,7 @@ class BoundedTombstoneSet:
 
 class GatewayAPIException(Exception):
     """Exception carrying canonical Gateway error code, HTTP status, and safe description."""
+    # Automatically instantiate the PermissionError subclass for 403/AUTHORIZATION_DENIED so both except types match.
     def __new__(cls, status_code: int = 500, code: GatewayErrorCode = None, message: str = "", *args, **kwargs):
         if cls is GatewayAPIException and (status_code == 403 or (code and getattr(code, "value", str(code)) == "AUTHORIZATION_DENIED")):
             return GatewayAuthorizationError(status_code=status_code, code=code, message=message, *args, **kwargs)
@@ -160,6 +161,7 @@ class GatewayAuthorizationError(GatewayAPIException, PermissionError):
 GatewayAuthorizationDeniedException = GatewayAuthorizationError
 
 
+# Regex matched against column names during data sampling so secret columns are redacted before leaving the gateway.
 SENSITIVE_COLUMN_PATTERNS = re.compile(
     r"(password|secret|token|api_key|apikey|ssn|credit_card|card_number|pin|auth|hash|salt|credential|jwt)",
     re.IGNORECASE
@@ -367,6 +369,7 @@ class DatabaseConnectionGateway:
 
         start_time = time.time()
 
+        # Pin resolved IP via hostaddr for PostgreSQL libpq to block DNS rebinding while preserving TLS SNI.
         connect_args = {}
         if "sqlite" in raw_uri:
             connect_args["check_same_thread"] = False
@@ -578,7 +581,7 @@ class DatabaseConnectionGateway:
 
         sample_limit = min(max(1, max_rows), SAGE_DB_MAX_SAMPLE_ROWS)
 
-        # Sanitize table name against SQL injection
+        # Sanitize table identifier and parameterize LIMIT to prevent SQL injection while capping exposed rows.
         clean_tbl = re.sub(r"[^\w_]", "", table_name)
 
         query = text(f"SELECT * FROM {clean_tbl} LIMIT :limit")
@@ -902,6 +905,7 @@ class DatabaseConnectionGateway:
         if (tenant_id, connection_id) in self._revoked_connections:
             raise GatewayAPIException(409, GatewayErrorCode.CONNECTION_REVOKED, f"Connection '{connection_id}' has been revoked.")
 
+        # Distinguish cross-tenant / cross-session collisions (403) from genuinely missing connections (404).
         try:
             ctx, _, _, _ = self.manager.get_connection(tenant_id, workspace_id, session_id, connection_id)
         except (KeyError, PermissionError):
@@ -1074,6 +1078,7 @@ class DatabaseConnectionGateway:
             )
             raise GatewayAuthorizationError(403, GatewayErrorCode.AUTHORIZATION_DENIED, "Access Denied: Cross-tenant database revocation is prohibited.")
 
+        # Note: revoke_canonical retains a legacy role-based admin override within the same tenant; cross-tenant is always 403.
         user_roles = [r.lower() for r in identity.roles]
         is_admin = (
             "administrator" in user_roles

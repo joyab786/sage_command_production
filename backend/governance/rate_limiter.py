@@ -48,6 +48,7 @@ class SlidingWindowRateLimiter(BaseRateLimiter):
         # Filter timestamps outside current sliding window
         valid_history = [t for t in client_history if now - t < self.window_seconds]
         
+        # Reject when window is full and compute Retry-After from the oldest timestamp still in scope.
         if len(valid_history) >= self.max_requests:
             self.requests[client_id] = valid_history
             oldest_ts = valid_history[0]

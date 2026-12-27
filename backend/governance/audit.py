@@ -24,6 +24,7 @@ def log_security_event(
     Logs structured security audit events and persists them into the Audit & Decision Ledger.
     Redacts all sensitive passwords, tokens, and keys automatically.
     """
+    # Redact sensitive keys by name first, then scrub inline secrets/tokens from all remaining values.
     safe_details = {}
     for k, v in details.items():
         if "password" in k.lower() or "secret" in k.lower() or "token" in k.lower() or "key" in k.lower():
@@ -43,7 +44,7 @@ def log_security_event(
     log_line = f" [SECURITY AUDIT] [{severity}] {event_name} | User: {user_id} | Details: {json.dumps(safe_details)}"
     print(log_line)
 
-    # Bridge into persistent Audit Ledger
+    # Bridge into persistent Audit Ledger (best-effort so logging never crashes the calling request handler).
     try:
         t_id = details.get("tenant_id") or tenant_id
         s_id = details.get("session_id") or session_id

@@ -12,6 +12,7 @@ except ModuleNotFoundError:
     from backend.core.auth import Identity
     from backend.governance.guardrails import validate_sql_query
 
+# Server-injected session context takes precedence over LLM-supplied arguments when active.
 _session_context_var: ContextVar[Optional[Dict[str, str]]] = ContextVar("session_context", default=None)
 
 
@@ -70,7 +71,7 @@ def query_database(
     connection_id: str = "sqlite_main"
 ) -> str:
     """Execute a strictly read-only SQL query against the database for the authorized session context and return results."""
-    # Execute SQL Validator check (raises PermissionError on any mutation or chaining attempt)
+    # Execute SQL Validator check BEFORE invoking the engine (raises PermissionError on mutation/chaining/catalog access).
     validate_sql_query(query)
     
     active_ctx = get_active_session_context()

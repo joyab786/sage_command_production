@@ -39,6 +39,7 @@ def _split_sql_statements(sql_text: str) -> List[str]:
     return [stmt.strip() for stmt in cleaned.split(";") if stmt.strip()]
 
 
+# Compute SHA-256 of raw migration file so any post-apply edit (even to comments) triggers MigrationChecksumError.
 def _load_migration(filename: str) -> Tuple[str, str]:
     path = os.path.join(MIGRATIONS_DIR, filename)
     with open(path, "r", encoding="utf-8") as fh:
@@ -80,6 +81,7 @@ def apply_auth_migrations(engine: Engine) -> List[str]:
 
     newly_applied: List[str] = []
 
+    # SQLite uses BEGIN IMMEDIATE + WAL to serialize concurrent migrators against the same file.
     if dialect == "sqlite":
         raw_conn = engine.raw_connection()
         prev_isolation = raw_conn.isolation_level
@@ -133,7 +135,7 @@ def apply_auth_migrations(engine: Engine) -> List[str]:
             raw_conn.close()
         return newly_applied
 
-    # PostgreSQL: single atomic transactional DDL block + advisory lock
+    # PostgreSQL: single atomic transactional DDL block + advisory lock (prevents multi-pod startup races).
     with engine.begin() as conn:
         conn.execute(text("SELECT pg_advisory_xact_lock(739104215)"))
         _ensure_migrations_table(conn, dialect)

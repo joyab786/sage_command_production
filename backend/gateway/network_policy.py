@@ -84,6 +84,7 @@ def normalize_and_unwrap_ip(ip_str: str) -> Union[ipaddress.IPv4Address, ipaddre
     Rejects unusual encodings (octal, hex literals, decimal integer representations).
     Unwraps IPv4-mapped IPv6 (e.g. ::ffff:169.254.169.254) and 6to4 (2002::/16) to IPv4.
     """
+    # Normalize unusual IP encodings first so octal/hex/decimal/IPv4-mapped forms cannot evade blocklists.
     raw = ip_str.strip()
     if raw.startswith("[") and raw.endswith("]"):
         raw = raw[1:-1]
@@ -138,6 +139,7 @@ def resolve_all_ip_records(host: str) -> List[Union[ipaddress.IPv4Address, ipadd
         pass
 
 
+    # Resolve every A/AAAA record upfront; dual-homed hosts are rejected if even one IP violates policy.
     try:
         addr_infos = socket.getaddrinfo(clean_host, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
     except (socket.gaierror, socket.error) as gai:
@@ -279,6 +281,7 @@ class NetworkPolicyEngine:
                 return norm_target
 
             # Protected system targets and ledger databases
+            # Block OS files, SageCommand internal control DBs, path traversal, and cross-tenant upload dirs.
             forbidden_system = [
                 "/etc/passwd", "/etc/shadow", "/proc/", "/dev/", "windows/system32", "c:/windows",
                 "sage_audit_ledger.sqlite", "sage_memory.sqlite", "sage_transactions.sqlite"
@@ -331,6 +334,7 @@ class NetworkPolicyEngine:
         current_env = os.environ.get("SAGE_ENV", SAGE_ENV).strip().lower()
         is_prod = (current_env not in ("development", "test"))
 
+        # Allow dev-only fallbacks only when DNS fails for an explicitly allowlisted non-prod host.
         try:
             resolved_ips = resolve_all_ip_records(host_clean)
         except DatabasePolicyBlockedError:

@@ -21,6 +21,7 @@ def create_custody_entry(
         "justification": justification,
         "sql_query": sql_query
     }
+    # Canonical sort_keys JSON ensures deterministic SHA-256 hashing across dict insertion orders.
     custody_json = json.dumps(custody_payload, sort_keys=True)
     hash_digest = hashlib.sha256(custody_json.encode("utf-8")).hexdigest()
     

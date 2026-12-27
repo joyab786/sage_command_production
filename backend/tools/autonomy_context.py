@@ -22,7 +22,7 @@ except (ImportError, ModuleNotFoundError):
     from backend.core.auth import Identity
     from backend.data.schemas.autonomy_contract import SubjectType
 
-# Thread-safe, async-safe context variables for server-authoritative caller identity and subject binding
+# Use ContextVar (not globals/thread-locals) so concurrent async FastAPI tasks never bleed identity across requests.
 _autonomy_identity_context_var: ContextVar[Optional[Identity]] = ContextVar(
     "autonomy_identity_context", default=None
 )

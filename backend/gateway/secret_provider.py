@@ -38,6 +38,7 @@ class EnvSecretProvider(SecretProvider):
     Thread-safe in-memory secret provider for local development, testing, and containerized deployments.
     """
 
+    # RLock keeps in-memory secret handle creation/lookup/removal safe across FastAPI worker threads.
     def __init__(self):
         self._lock = threading.RLock()
         self._vault: Dict[str, str] = {}

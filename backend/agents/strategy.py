@@ -59,6 +59,7 @@ DATABASE SCHEMA:
 ANOMALY DETAILS:
 {anomaly}
 """
+    # Deterministic fallback strategies keep downstream web_researcher and evaluator nodes moving if LLM output fails.
     try:
         result = safe_llm_invoke(prompt, structured_schema=StrategyList)
         if hasattr(result, "strategies"):

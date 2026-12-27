@@ -4,6 +4,7 @@ SageCommand V3 Agent Graph Module (Backward Compatibility Re-export Wrapper)
 Re-exports modular V3 core state, agents, governance, and compiled LangGraph workflow.
 """
 
+# Dual import shim re-exports modular V3 graph components for legacy callers importing backend.agent_graph.
 try:
     from core.state import SageOSState, IndustrialStage
     from core.llm import llm, get_fallback_llm, safe_llm_invoke

@@ -1,6 +1,7 @@
 # backend/governance/guardrails.py
 import re
 
+# Read-only AI SQL guardrails: block DDL/DML/transaction-control keywords and DB metadata catalogs.
 PROHIBITED_MUTATING_KEYWORDS = [
     "update", "insert", "delete", "drop", "alter", "truncate",
     "grant", "revoke", "create", "execute", "exec", "merge",
@@ -106,7 +107,7 @@ def validate_sql_query(query: str) -> None:
                 f"SQL Guardrail Violation: Query contains prohibited mutating or administrative statement '{keyword.upper()}'."
             )
             
-    # Layer 4: System catalog access check
+    # Layer 4: System catalog access check (blocks schema/session introspection leaks via SQL).
     for table in UNAUTHORIZED_SYSTEM_TABLES:
         pattern = rf"\b{table}\b"
         if re.search(pattern, normalized_cleaned):

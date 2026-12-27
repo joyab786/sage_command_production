@@ -29,6 +29,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 class RequestSizeLimiterMiddleware(BaseHTTPMiddleware):
     """Rejects HTTP payloads exceeding configured SAGE_MAX_REQUEST_SIZE limit."""
     async def dispatch(self, request: Request, call_next):
+        # Pre-check Content-Length header to reject oversized payloads before buffering body in memory.
         content_length = request.headers.get("content-length")
         if content_length and int(content_length) > SAGE_MAX_REQUEST_SIZE:
             log_security_event(
@@ -57,6 +58,7 @@ async def safe_production_exception_handler(request: Request, exc: Exception):
     error_code = "INTERNAL_SERVER_ERROR"
     status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
     
+    # Preserve 403/HTTPException details while masking unexpected internal exceptions in production.
     if isinstance(exc, PermissionError):
         error_code = "PERMISSION_DENIED"
         status_code = status.HTTP_403_FORBIDDEN

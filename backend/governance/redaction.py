@@ -82,6 +82,7 @@ def sanitize_log_message(message: str) -> str:
     return sanitized
 
 
+# Keys matched by case-insensitive substring so nested credentials/tokens/DSNs are always redacted.
 SENSITIVE_KEY_PATTERNS = {
     "password", "passwd", "secret", "token", "access_token", "refresh_token",
     "api_key", "apikey", "authorization", "auth_header", "private_key",
@@ -104,6 +105,7 @@ def sanitize_payload(
     Recursively redacts sensitive credentials, tokens, and keys from arbitrary nested payloads.
     Enforces maximum nesting depth and safe payload size boundaries.
     """
+    # Guard against deeply nested structures and oversized strings before logging/persisting audit records.
     if current_depth > max_depth:
         return "[MAX_DEPTH_EXCEEDED]"
 

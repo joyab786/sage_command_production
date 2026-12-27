@@ -106,7 +106,7 @@ def propose_action(
       NOTIFY_STAKEHOLDER, UPDATE_SLA_PRIORITY.
     """
     try:
-        # Require trusted authenticated autonomy identity (Prompt 38C)
+        # Require trusted authenticated autonomy identity (Prompt 38C); tool args can never override it.
         active_ident = get_active_autonomy_identity()
         if not active_ident:
             return (
@@ -207,7 +207,7 @@ def propose_action(
         )
         requires_approval = system_risk in [RiskLevel.HIGH, RiskLevel.CRITICAL]
 
-        # 4a. Autonomy Evaluation Boundary
+        # 4a. Autonomy Evaluation Boundary (verifies subject grants before storing any agent proposal).
         subj_type, subj_id = get_active_autonomy_subject()
 
         autonomy_scope = AutonomyScope(

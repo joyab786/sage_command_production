@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from fastapi import Request, HTTPException, Depends, status, Security
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
+# Dual import shim supports running both from backend/ (PYTHONPATH=backend) and repo root (backend.*).
 try:
     from core.config import (
         SAGE_ENV,
@@ -106,6 +107,7 @@ except ModuleNotFoundError:
 
 security_scheme = HTTPBearer(auto_error=False)
 
+# Allowlist of fixed dev/test tokens checked by verify_production_boot_guards() to prove none are reachable in prod.
 DEV_MOCK_TOKENS = {
     "operator_token",
     "manager_token",
@@ -170,12 +172,14 @@ class Identity(BaseModel):
 
 
 class RequestContext(BaseModel):
+    """Per-request correlation envelope pairing a generated UUID with the resolved Identity."""
     request_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     identity: Identity
     timestamp: float = Field(default_factory=time.time)
 
 
 class AuthenticationProvider(ABC):
+    """Strategy interface implemented by DevAuthenticationProvider and JWTAuthenticationProvider."""
     @abstractmethod
     def authenticate_token(self, token: str) -> Identity:
         pass
@@ -323,6 +327,7 @@ class JWTAuthenticationProvider(AuthenticationProvider):
             log_security_event("LOGIN_FAILURE", {"reason": "Missing JWT token"}, severity="WARNING")
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication token required.")
 
+        # Cap token length before base64/JSON parsing to prevent oversized-token DoS.
         if len(token) > 8192:
             log_security_event("LOGIN_FAILURE", {"reason": "JWT token exceeds maximum permitted length"}, severity="WARNING")
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid authentication token.")
@@ -350,7 +355,7 @@ class JWTAuthenticationProvider(AuthenticationProvider):
             log_security_event("LOGIN_FAILURE", {"reason": "JWT signing key not configured"}, severity="CRITICAL")
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication provider misconfigured.")
 
-        # Real Cryptographic JWT Verification
+        # Enforce header alg allowlist before signature verification to prevent alg-confusion / 'none' attacks.
         try:
             unverified_header = jwt.get_unverified_header(token)
             alg = unverified_header.get("alg", "").upper()
@@ -366,6 +371,7 @@ class JWTAuthenticationProvider(AuthenticationProvider):
             log_security_event("LOGIN_FAILURE", {"reason": f"JWT inspection error: {str(e)}"}, severity="WARNING")
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid JWT token header.")
 
+        # Production requires all revocation and anti-replay claims; non-prod keeps legacy test compatibility.
         if IS_PRODUCTION:
             decode_options = {
                 "verify_signature": True,
@@ -384,6 +390,7 @@ class JWTAuthenticationProvider(AuthenticationProvider):
                 "require": ["exp", "sub"]
             }
 
+        # Cap clock-skew leeway at 30s regardless of env misconfiguration so expired tokens stay tightly bounded.
         leeway_seconds = max(0, min(int(SAGE_JWT_LEEWAY_SECONDS), 30))
         try:
             payload = jwt.decode(
@@ -422,6 +429,7 @@ class JWTAuthenticationProvider(AuthenticationProvider):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or invalid required 'sub' claim in JWT.")
         user_id = user_id.strip()
 
+        # Enforce tenant_id and workspace_id presence in production; empty strings fail closed downstream in RBAC.
         tenant_id_val = payload.get("tenant_id")
         if tenant_id_val is not None:
             if not isinstance(tenant_id_val, str) or not tenant_id_val.strip():
@@ -531,6 +539,7 @@ class JWTAuthenticationProvider(AuthenticationProvider):
             # Fail closed: missing assigned_plants grants NO plant access (never defaults to plant_01 or '*')
             assigned_plants = []
 
+        # Reject inactive/suspended/revoked account status claims early (only ACTIVE tokens proceed).
         raw_status = payload.get("status")
         if raw_status is not None:
             if not isinstance(raw_status, str) or not raw_status.strip():
@@ -620,6 +629,7 @@ def _enforce_persistent_revocation(identity: Identity, bypass_cache: bool = Fals
             {"user_id": identity.user_id, "tenant_id": identity.tenant_id, "session_id": identity.session_id, "reason": code_val},
             severity="WARNING",
         )
+        # Map revocation-store denials: account/membership problems -> 403, token/session invalidation -> 401.
         if res.reason in (
             AuthAccessReason.USER_NOT_ACTIVE,
             AuthAccessReason.USER_NOT_FOUND,
@@ -643,6 +653,7 @@ def _enforce_persistent_revocation(identity: Identity, bypass_cache: bool = Fals
     return identity
 
 
+# FastAPI dependency: prefers Authorization Bearer header, falls back to access cookie (requiring CSRF on unsafe verbs).
 def get_current_identity(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Security(security_scheme)

@@ -95,6 +95,7 @@ def build_sage_graph():
     workflow.add_edge("evaluator", "supervisor")
     workflow.add_edge("execution", END)
 
+    # Compile with interrupt_before=["execution"] so human approval is enforced before entering the execution boundary node.
     return workflow.compile(checkpointer=memory, interrupt_before=["execution"])
 
 

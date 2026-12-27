@@ -73,6 +73,7 @@ def vision_diagnostics_agent_node(state: SageOSState) -> Dict[str, Any]:
         ]
     )
     
+    # Fall back to structured mock assessment on missing image or vision-model failure so graph traversal completes cleanly.
     try:
         structured_target = vision_model.with_structured_output(VisionFindingPayload)
         result = structured_target.invoke([msg])

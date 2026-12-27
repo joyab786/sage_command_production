@@ -2,12 +2,14 @@
 import os
 from langchain_google_genai import ChatGoogleGenerativeAI
 
+# Dual import shim supports running both from backend/ and repo root.
 try:
     from core.config import GOOGLE_API_KEY, GROQ_API_KEY, IS_PRODUCTION
 except ModuleNotFoundError:
     from backend.core.config import GOOGLE_API_KEY, GROQ_API_KEY, IS_PRODUCTION
 
 # --- LLM RESILIENCE & FAILOVER SYSTEM ---
+# Prefers Groq Llama 3.3 when configured, falls back to Gemini 2.0 Flash, and refuses keyless startup in production.
 if GROQ_API_KEY:
     from langchain_groq import ChatGroq
     llm = ChatGroq(model="llama-3.3-70b-versatile", temperature=0.2)

@@ -27,6 +27,7 @@ def copilot_agent_node(state: SageOSState) -> Dict[str, Any]:
         "Use the web search tool for external/internet queries. "
         "Always pass SQL as a plain string to query_database."
     ))
+    # Sliding window limits prompt token growth while retaining the most recent turns for tool-call continuity.
     messages = state["messages"]
     if len(messages) > MAX_CONTEXT_MESSAGES:
         messages = messages[-MAX_CONTEXT_MESSAGES:]

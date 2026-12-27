@@ -156,6 +156,7 @@ def request_mission_verification_tool(
             f"Summary: {run.summary}\n"
             f"Limitations Count: {len(run.provenance.limitations)}"
         )
+    # Mask raw exception details from model callers while logging full tracebacks server-side.
     except Exception as e:
         logger.error("Error executing verification tool for mission '%s': %s", mission_id, e, exc_info=True)
         return (

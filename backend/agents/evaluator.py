@@ -62,6 +62,7 @@ def evaluator_agent_node(state: SageOSState) -> Dict[str, Any]:
     """OPTIMIZE & GOVERN STAGE: Heuristic Evaluator & Strategy Synthesizer Node."""
     print(" [Evaluator] Synthesizing internal strategies with external market context into Structured Action...")
     
+    # Legacy fallback scopes for graph states missing identifiers; real HTTP callers pass authoritative state.
     tenant_id = state.get("tenant_id") or "tenant_default"
     workspace_id = state.get("workspace_id") or "workspace_default"
     session_id = state.get("session_id") or "session_default"
@@ -174,6 +175,7 @@ INSTRUCTIONS:
     cost_val = float(strategies[0].get("cost", 2500)) if strategies else 2500.0
     cost = CostEstimate(value=cost_val, currency="USD")
 
+    # Risk and approval requirements are computed deterministically by action_registry, never trusted from LLM output.
     system_risk = action_registry.classify_risk(act_enum, target, params, cost)
     requires_approval = system_risk in [RiskLevel.HIGH, RiskLevel.CRITICAL]
 

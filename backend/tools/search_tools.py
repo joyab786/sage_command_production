@@ -6,6 +6,7 @@ try:
 except (ImportError, ModuleNotFoundError):
     from backend.core.config import TAVILY_API_KEY
 
+# Uses live Tavily search when TAVILY_API_KEY is configured; falls back to a deterministic stub for offline dev/test.
 if TAVILY_API_KEY:
     from langchain_tavily import TavilySearch
     web_search_tool = TavilySearch(max_results=3)

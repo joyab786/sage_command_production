@@ -14,6 +14,7 @@ def security_agent_node(state: SageOSState) -> Dict[str, Any]:
     """
     print(" [Security Agent] Monitoring payload for intrusion patterns...")
     messages = state.get("messages", [])
+    # Extract text from either dict-style or LangChain BaseMessage-style chat payloads.
     input_text = ""
     if messages:
         last_msg = messages[-1]

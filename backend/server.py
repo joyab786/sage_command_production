@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+# Dual import shim supports running both from backend/ (PYTHONPATH=backend) and repo root (backend.*).
 try:
     from core import config as config_mod
     from core.config import SAGE_ALLOWED_ORIGINS, IS_PRODUCTION
@@ -139,13 +140,14 @@ async def lifespan(app: FastAPI):
     Replaces deprecated @app.on_event startup and shutdown hooks.
     Enforces fail-closed production startup guards before accepting any traffic.
     """
-    # 1. Production Startup Boot Guard
+    # 1. Production Startup Boot Guard (fail-closed before starting background tasks or accepting traffic)
     verify_production_boot_guards()
 
     # 2. Background Event Bus & Optional Dev/Test Simulator Initialization
     print(" [Server Startup] Launching Internal Event Bus workers...")
     event_bus = get_event_bus()
     event_bus.start()
+    # Hard guard: factory simulator may never mutate operational DBs in production, even if enabled via env.
     sim_task = None
     if not config_mod.IS_PRODUCTION and config_mod.SAGE_SIMULATOR_ENABLED:
         print(" [Server Startup] Launching Factory Simulator background anomaly generator (non-production opt-in)...")
@@ -153,6 +155,7 @@ async def lifespan(app: FastAPI):
     else:
         print(" [Server Startup] Factory Simulator disabled (production mode or SAGE_SIMULATOR_ENABLED=false).")
 
+    # Closed-loop event triggering is opt-in and only registers explicit tenant:workspace:plant scopes.
     if SAGE_CLOSED_LOOP_ENABLED and SAGE_VERIFICATION_EVENT_TRIGGER_ENABLED:
         print(" [Server Startup] Initializing Closed-Loop Learning Coordinator...")
         coordinator = get_verification_trigger_coordinator()
@@ -183,16 +186,18 @@ async def lifespan(app: FastAPI):
     else:
         print(" [Server Startup] Closed-loop event-triggered verification is disabled by configuration.")
 
+    # Outcome learning reacts to completed verification events only when explicitly enabled.
     if SAGE_OUTCOME_EVALUATION_ENABLED:
         print(" [Server Startup] Registering Closed-Loop Outcome Learning Event Handler...")
         outcome_learning_event_handler.register_subscriptions()
 
+    # Auth revocation workers handle periodic cleanup/maintenance against the persistent session store.
     print(" [Server Startup] Starting Auth Revocation background workers...")
     auth_session_service.start_background_workers()
 
     yield
 
-    # Shutdown
+    # Shutdown in reverse order: stop revocation workers, cancel optional simulator task, then drain event bus.
     print(" [Server Shutdown] Stopping Auth Revocation background workers...")
     auth_session_service.stop_background_workers()
     if sim_task is not None:
@@ -215,7 +220,7 @@ app = FastAPI(
 # Production Exception Handler (Prevents internal tracebacks/credentials in 500 error responses)
 app.add_exception_handler(Exception, safe_production_exception_handler)
 
-# Security Middleware Pipeline
+# Security Middleware Pipeline (outermost added last wraps inner handlers on every HTTP request)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RequestSizeLimiterMiddleware)
 
@@ -241,7 +246,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Include API Routers
+# Include API Routers: core/auth/WS, execution & governance, domain intelligence, and closed-loop modules
 app.include_router(api_router)
 app.include_router(auth_router)
 app.include_router(ws_router)
@@ -291,6 +296,7 @@ async def health_live():
 @app.get("/health/ready", tags=["Health"])
 async def health_ready():
     """Readiness probe verifying persistent auth revocation store reachability and schema."""
+    # Fail closed with 503 if the revocation store is down or its migration version drifts from code.
     if not auth_session_service.ping():
         return JSONResponse(
             status_code=503,

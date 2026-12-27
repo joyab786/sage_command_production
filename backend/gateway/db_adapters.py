@@ -69,6 +69,7 @@ class DatabaseAdapter(abc.ABC):
             raise ValueError("Invalid connection URI: Scheme missing.")
         return True
 
+    # Note: PostgreSQL/MySQL/SQLServer URL-encode credentials; SSL mode translates to each driver's query flag.
     def connect(self, uri: str, timeout: int = 10) -> Engine:
         """Creates an isolated SQLAlchemy engine for this adapter."""
         connect_args = {}
@@ -89,6 +90,7 @@ class DatabaseAdapter(abc.ABC):
     def get_schema(self, engine: Engine, limit_tables: int = 50) -> Dict[str, Any]:
         """Discovers tables, columns, primary keys, and types within safe limit boundaries."""
         insp = inspect(engine)
+        # Cap table inspection to limit_tables so huge ERP/MES schemas cannot stall API responses.
         all_tables = insp.get_table_names()
         target_tables = all_tables[:limit_tables]
 
@@ -119,6 +121,7 @@ class DatabaseAdapter(abc.ABC):
     def get_metadata(self, engine: Engine) -> Dict[str, Any]:
         """Retrieves safe metadata without exposing secrets or network internals."""
         insp = inspect(engine)
+        # Only return aggregate table count and dialect name so schema names and DSN internals stay hidden.
         all_tables = insp.get_table_names()
         return {
             "database_type": self.database_type.value,
@@ -266,6 +269,7 @@ class SQLServerAdapter(DatabaseAdapter):
 
     def check_driver_available(self) -> None:
         """Raises RuntimeError with guidance if optional pyodbc driver is absent."""
+        # Optional dependency probe: pyodbc is intentionally excluded from default backend requirements.
         import importlib.util
         if importlib.util.find_spec("pyodbc") is None:
             raise RuntimeError(

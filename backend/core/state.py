@@ -5,6 +5,7 @@ from langgraph.graph import MessagesState
 
 
 class IndustrialStage(str, Enum):
+    """Canonical stages of the 12-step operational orchestration loop tracked in LangGraph state."""
     OBSERVE = "OBSERVE"
     UNDERSTAND = "UNDERSTAND"
     DETECT = "DETECT"

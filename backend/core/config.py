@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # --- SYSTEM & ENVIRONMENT SETTINGS ---
+# Fail closed: unset or unrecognized SAGE_ENV always resolves to 'production' (never relaxed dev mode).
 import warnings
 
 _raw_sage_env = os.getenv("SAGE_ENV")
@@ -21,6 +22,7 @@ IS_PRODUCTION = (SAGE_ENV not in ("development", "test"))
 SAGE_DEBUG = os.getenv("SAGE_DEBUG", "false").lower() in ("true", "1", "yes") if IS_PRODUCTION else True
 
 # --- CORS & NETWORK SECURITY ---
+# Production requires explicit allowlisted origins; dev falls back to local frontend/backend hosts.
 DEFAULT_DEV_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000"
 raw_origins = os.getenv("SAGE_ALLOWED_ORIGINS", "" if IS_PRODUCTION else DEFAULT_DEV_ORIGINS)
 SAGE_ALLOWED_ORIGINS = [o.strip() for o in raw_origins.split(",") if o.strip()]
@@ -66,6 +68,7 @@ SAGE_DB_CONNECTION_TIMEOUT = int(os.getenv("SAGE_DB_CONNECTION_TIMEOUT", 10))  #
 SAGE_DB_POOL_SIZE = int(os.getenv("SAGE_DB_POOL_SIZE", 5))
 
 # --- DATABASE GATEWAY SECURITY CONFIGURATION ---
+# In production SAGE_DB_ALLOWED_HOSTS defaults to empty (deny all private/loopback targets until allowlisted).
 SAGE_DB_NETWORK_POLICY = os.getenv("SAGE_DB_NETWORK_POLICY", "RESTRICTED").upper()
 raw_allowed_db_hosts = os.getenv("SAGE_DB_ALLOWED_HOSTS") or os.getenv("SAGE_ALLOWED_DB_HOSTS") or ("localhost,127.0.0.1" if not IS_PRODUCTION else "")
 SAGE_DB_ALLOWED_HOSTS = [h.strip().lower() for h in raw_allowed_db_hosts.split(",") if h.strip()]
@@ -80,6 +83,7 @@ SAGE_DB_MAX_LIFETIME = int(os.getenv("SAGE_DB_MAX_LIFETIME", 86400))  # 24 hours
 SAGE_LOG_SENSITIVE_DATA = os.getenv("SAGE_LOG_SENSITIVE_DATA", "false").lower() in ("true", "1", "yes")
 
 # --- LLM API KEYS ---
+# Supports GOOGLE_API_KEY or GEMINI_API_KEY alias for Gemini failover alongside optional Groq primary.
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
@@ -289,6 +293,7 @@ SAGE_VERIFICATION_MAX_RUNS_LIST = int(os.getenv("SAGE_VERIFICATION_MAX_RUNS_LIST
 SAGE_VERIFICATION_DEFAULT_RUNS_LIMIT = int(os.getenv("SAGE_VERIFICATION_DEFAULT_RUNS_LIMIT", 20))
 
 # --- CLOSED-LOOP LEARNING FOUNDATION CONFIGURATION (Prompt 37) ---
+# Disabled by default; requires explicit tenant:workspace:plant entries (no wildcards) to subscribe.
 SAGE_CLOSED_LOOP_ENABLED = os.getenv("SAGE_CLOSED_LOOP_ENABLED", "false").lower() in ("true", "1", "yes")
 SAGE_VERIFICATION_EVENT_TRIGGER_ENABLED = os.getenv("SAGE_VERIFICATION_EVENT_TRIGGER_ENABLED", "false").lower() in ("true", "1", "yes")
 SAGE_CLOSED_LOOP_SUBSCRIPTION_SCOPES = os.getenv("SAGE_CLOSED_LOOP_SUBSCRIPTION_SCOPES", "")

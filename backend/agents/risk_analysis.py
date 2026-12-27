@@ -41,6 +41,7 @@ def risk_agent_node(state: SageOSState) -> Dict[str, Any]:
     session_id = state.get("session_id") or "session_default"
     connection_id = state.get("connection_id") or "sqlite_main"
     
+    # Retrieve redacted schema context only (no raw row dumps) so risk analysis stays bounded and credential-free.
     try:
         identity = Identity(user_id="agent_risk", tenant_id=tenant_id, session_id=session_id, is_server_authoritative=True)
         schema_info = db_gateway.get_schema_context_for_llm(

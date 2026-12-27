@@ -27,7 +27,7 @@ def execution_node(state: SageOSState) -> Dict[str, Any]:
     eval_result = state.get("utility_evaluation", {})
     sql_query = eval_result.get("sql_query", "")
 
-    # 1. Handle Structured Action Proposal (Canonical Path)
+    # 1. Handle Structured Action Proposal (Canonical Path — queues proposal only; never executes DB writes directly)
     if proposed_action:
         act_id = proposed_action.get("action_id", "act_unknown")
         act_type = proposed_action.get("action_type", "UNKNOWN")

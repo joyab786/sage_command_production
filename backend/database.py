@@ -3,6 +3,7 @@
 SageCommand V3 Database Module (Backward Compatibility Wrapper)
 """
 
+# Thin compatibility shim exposing the default SQLAlchemy engine and URL from services.db_service.
 try:
     from services.db_service import default_engine as engine, DEFAULT_DB_PATH
 except ModuleNotFoundError:

@@ -7,6 +7,7 @@ def is_high_risk_action(eval_payload: Dict[str, Any]) -> bool:
     Operations with non-empty SQL queries or high-impact operational commands
     require 'manager' role authorization.
     """
+    # Legacy heuristic: any SQL payload or mutating keyword forces manager-level review; missing payload fails closed (True).
     if not eval_payload:
         return True
     
