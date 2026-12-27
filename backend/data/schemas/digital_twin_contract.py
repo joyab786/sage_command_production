@@ -27,6 +27,7 @@ except ModuleNotFoundError:
 # 1. ENUMS
 # =============================================================================
 
+# Distinguishes real sensor observations from simulated, derived, or unknown twin state values.
 class TwinStateClassification(str, Enum):
     """Explicit classification of how a twin state value was obtained."""
     OBSERVED = "OBSERVED"      # Derived from actual operational source

@@ -6,6 +6,7 @@ from datetime import datetime, UTC
 from pydantic import BaseModel, Field
 
 
+# Domain models for deterministic Knowledge Graph blast-radius propagation analysis (Prompt 20).
 class BlastRadiusAnalysisStatus(str, Enum):
     PENDING = "PENDING"
     RUNNING = "RUNNING"

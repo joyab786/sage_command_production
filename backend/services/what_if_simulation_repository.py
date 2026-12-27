@@ -21,6 +21,7 @@ import threading
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timezone
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.config import SAGE_WHAT_IF_SIMULATION_DB_PATH, SAGE_SIMULATION_MAX_SCENARIOS
     from data.schemas.what_if_simulation_contract import (

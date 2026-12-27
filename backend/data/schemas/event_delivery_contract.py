@@ -24,6 +24,7 @@ class Subscription(BaseModel):
     event_type: Optional[str] = Field(None, description="Match specific event type")
     source: Optional[str] = Field(None, description="Match specific event source")
 
+# Lease-based EventBus delivery tracking model; defaults idempotency_key to deterministic delivery_id.
 class EventDelivery(BaseModel):
     """
     Tracks the delivery state of a single event to a single subscription.

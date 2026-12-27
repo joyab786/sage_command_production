@@ -50,6 +50,7 @@ class DataQualityService:
         self._ontology_svc = ontology_svc
         self._kg_svc = kg_svc
         self._dt_svc = dt_svc
+        # Seed built-in cross-subsystem rules on initialization so fresh DBs can assess immediately.
         self._seed_system_rules()
 
     def _seed_system_rules(self):

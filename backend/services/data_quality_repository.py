@@ -37,6 +37,7 @@ class DataQualityRepository:
     def _init_db(self):
         with self._lock:
             with self._get_conn() as conn:
+                # NULL tenant_id represents a shared system-wide quality rule; tenant rows are scoped.
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS dq_rules (
                         rule_id TEXT PRIMARY KEY,

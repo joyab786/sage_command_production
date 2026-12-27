@@ -19,6 +19,7 @@ Invariants:
 import logging
 from typing import Optional, Dict, Any
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.auth import Identity
     from core.config import SAGE_OUTCOME_EVALUATION_ENABLED

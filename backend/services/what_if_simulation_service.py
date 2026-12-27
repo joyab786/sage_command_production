@@ -26,6 +26,7 @@ import math
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Any, Tuple
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.config import (
         SAGE_SIMULATION_MAX_DEPTH,

@@ -33,6 +33,7 @@ except ModuleNotFoundError:
     )
 
 
+# Schema version stamped on persisted financial impact records for migration checks.
 _SCHEMA_VERSION = "1.0"
 
 

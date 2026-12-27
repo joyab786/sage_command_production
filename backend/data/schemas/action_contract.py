@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, ConfigDict, field_validator, model_valida
 # 1. CENTRALIZED ENUMS
 # =====================================================================
 
+# Canonical lifecycle states shared across ActionStore, PolicyService, and ExecutionGateway.
 class ActionStatus(str, Enum):
     """Lifecycle state machine for a structured action."""
     PROPOSED = "PROPOSED"

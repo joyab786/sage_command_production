@@ -24,6 +24,7 @@ class PredictiveMaintenanceRepository:
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
+        # Thread-local SQLite connection prevents sharing cursors across worker threads.
         if not hasattr(self._local, "conn"):
             self._local.conn = sqlite3.connect(self.db_path, check_same_thread=False)
             self._local.conn.row_factory = sqlite3.Row

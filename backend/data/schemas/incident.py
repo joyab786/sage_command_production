@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from datetime import datetime
 
 
+# Legacy lightweight incident/action enums (V3 incident APIs use `incident_contract.py`).
 class IncidentState(str, Enum):
     DETECTED = "DETECTED"
     TRIAGED = "TRIAGED"

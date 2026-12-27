@@ -6,6 +6,7 @@ from datetime import datetime, UTC
 from pydantic import BaseModel, Field
 
 
+# Domain enums for deterministic Root-Cause Analysis candidates and causal links (Prompt 19).
 class RcaAnalysisStatus(str, Enum):
     PENDING = "PENDING"
     RUNNING = "RUNNING"

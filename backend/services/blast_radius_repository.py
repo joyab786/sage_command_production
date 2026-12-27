@@ -50,6 +50,7 @@ class BlastRadiusRepository:
         with self._lock:
             conn = self._get_connection()
             try:
+                # WAL permits concurrent reads during write transactions; FKs protect child path/node rows.
                 # Enable WAL mode for concurrency
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA foreign_keys=ON")

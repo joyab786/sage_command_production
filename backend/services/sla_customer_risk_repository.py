@@ -47,6 +47,7 @@ class SLACustomerRiskRepository:
 
     def save_assessment(self, assessment: SLACustomerRiskAssessment) -> SLACustomerRiskAssessment:
         with self._get_connection() as conn:
+            # Deduplicate identical input fingerprints within the same tenant before inserting.
             # Check if fingerprint already exists to avoid duplicate deterministic work
             cursor = conn.execute(
                 "SELECT payload_json FROM sla_customer_risk_assessments WHERE input_fingerprint = ? AND tenant_id = ?",

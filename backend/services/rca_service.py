@@ -55,6 +55,7 @@ class RcaService:
         # Generate fingerprint
         fingerprint = self._generate_fingerprint(incident_id, bounded_evidence, kg_version, twin_snapshot_id)
 
+        # Deterministic fingerprint enables deduplicating repeat analyses for identical inputs.
         # Concurrency & Reproducibility Check: return existing analysis if identical fingerprint exists
         existing_analysis = self.repo.get_analysis_by_fingerprint(incident_id, tenant_id, fingerprint)
         if existing_analysis:

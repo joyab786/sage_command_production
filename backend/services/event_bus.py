@@ -40,6 +40,7 @@ class EventBus:
         self.repository = repository
         self.event_repository = event_repository
         self.enabled = SAGE_EVENT_BUS_ENABLED
+        # Bounded asyncio queue prevents slow subscribers from growing memory without limit.
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=SAGE_EVENT_BUS_QUEUE_SIZE)
         self.workers: List[asyncio.Task] = []
         self._sweeper_task: Optional[asyncio.Task] = None

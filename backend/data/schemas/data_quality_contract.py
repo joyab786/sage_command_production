@@ -9,6 +9,7 @@ from typing import Optional, List, Dict, Any, Union
 from pydantic import BaseModel, Field
 from datetime import datetime, timezone
 
+# Ten canonical data-quality dimensions evaluated across ontology, graph, and twin records.
 class QualityDimension(str, Enum):
     COMPLETENESS = "COMPLETENESS"
     VALIDITY = "VALIDITY"

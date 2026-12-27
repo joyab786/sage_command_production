@@ -48,6 +48,7 @@ class AnomalySeverity(str, Enum):
     CRITICAL = "CRITICAL"
 
 
+# Statistical and temporal detector algorithms supported by the observational anomaly engine.
 class DetectorMethod(str, Enum):
     """Mathematical methods for anomaly detection."""
     Z_SCORE = "Z_SCORE"              # Standard score against mean and std_dev

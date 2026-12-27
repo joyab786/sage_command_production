@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field, ConfigDict, field_validator, model_valida
 
 MANDATORY_EXECUTION_NOTICE = "DECISION RECOMMENDATION — NOT AUTHORIZED AND NOT EXECUTED"
 
+# Disallowed execution/actuation tokens checked by validators so decision outputs remain advisory only.
 FORBIDDEN_ACTUATION_KEYWORDS = {
     "PLC_COMMAND",
     "ACTUATOR_COMMAND",

@@ -52,6 +52,7 @@ class ActionValidator:
         """
         checks: List[ActionValidationCheck] = []
 
+        # Layer 1 starts by ensuring the requested (action_type, version) exists in ActionRegistry.
         # 1. Action Type & Version Recognition
         defn = self.registry.get_definition(action.action_type, action.version)
         if not defn:

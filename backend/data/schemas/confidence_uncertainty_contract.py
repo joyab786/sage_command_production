@@ -54,6 +54,7 @@ MANDATORY_CONFIDENCE_NOTICE = "CONFIDENCE AND UNCERTAINTY ANALYSIS ONLY — NOT 
 ALGORITHM_VERSION = "1.0.0"
 CONTRACT_VERSION = "1.0.0"
 
+# Action verbs blocked inside analytical confidence/uncertainty payloads to prevent actuation leakage.
 FORBIDDEN_EXECUTION_KEYWORDS = {
     "EXECUTE",
     "DISPATCH",

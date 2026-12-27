@@ -52,6 +52,7 @@ except ModuleNotFoundError:
     )
 
 
+# Immutable descriptor binding an ActionType + version to its parameter schema and risk rules.
 @dataclass
 class ActionDefinition:
     """Specification metadata for a registered action type."""

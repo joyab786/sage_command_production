@@ -22,6 +22,7 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Optional, Any, Tuple, Set
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.config import (
         SAGE_SENSOR_FUSION_MAX_OBSERVATIONS,

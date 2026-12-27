@@ -28,6 +28,7 @@ class PredictiveMaintenanceService:
     Strictly read-only; does not execute maintenance actions.
     """
 
+    # Deterministic risk-score buckets: CRITICAL >=80, HIGH >=60, MODERATE >=30, else LOW.
     def _determine_risk_level(self, risk_score: float) -> RiskLevel:
         if risk_score >= 80.0:
             return RiskLevel.CRITICAL

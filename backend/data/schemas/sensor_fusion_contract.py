@@ -20,6 +20,7 @@ import json
 # 1. MODALITY ENUM (Section 5)
 # =============================================================================
 
+# Controlled sensor modality enum tagging every observation before cross-modal alignment.
 class Modality(str, Enum):
     """
     Explicit, controlled modalities for heterogeneous industrial sensor fusion.

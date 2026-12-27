@@ -55,6 +55,7 @@ except (ImportError, ModuleNotFoundError):
 # 0. CONSTANTS & MANDATORY NOTICE
 # =============================================================================
 
+# Mandatory disclaimer embedded on organizational memory API responses.
 MANDATORY_ORGANIZATIONAL_MEMORY_NOTICE = (
     "ADVISORY ORGANIZATIONAL MEMORY CONTEXT ONLY — NEVER EXECUTES ACTIONS, "
     "MUTATES EQUIPMENT, OR BYPASSES OPERATIONAL GOVERNANCE."

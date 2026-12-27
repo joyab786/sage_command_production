@@ -5,6 +5,7 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime, UTC
 from pydantic import BaseModel, Field
 
+# Canonical V3 incident categories and lifecycle enums used by incident_service and IncidentModal.
 class IncidentCategory(str, Enum):
     OPERATIONAL = "OPERATIONAL"
     SAFETY = "SAFETY"

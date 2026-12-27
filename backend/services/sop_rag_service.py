@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 
 logger = logging.getLogger("sop_rag_service")
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.config import (
         SAGE_SOP_MAX_DOC_SIZE_BYTES,

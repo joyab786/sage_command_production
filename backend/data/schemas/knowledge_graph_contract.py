@@ -34,6 +34,7 @@ except ModuleNotFoundError:
 # 1. ENUMS
 # =============================================================================
 
+# Primitive value tags governing serialization and validation of operational graph facts.
 class FactValueType(str, Enum):
     """Primitive data type representation for operational fact values."""
     STRING = "STRING"

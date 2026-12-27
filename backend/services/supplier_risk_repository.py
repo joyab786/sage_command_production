@@ -47,6 +47,7 @@ class SupplierRiskRepository:
 
     def save_assessment(self, assessment: SupplierRiskAssessment) -> SupplierRiskAssessment:
         with self._get_connection() as conn:
+            # Return the cached assessment if the exact (input_fingerprint, tenant_id) already exists.
             # Check if fingerprint already exists to avoid duplicate deterministic work
             cursor = conn.execute(
                 "SELECT payload_json FROM supplier_risk_assessments WHERE input_fingerprint = ? AND tenant_id = ?",

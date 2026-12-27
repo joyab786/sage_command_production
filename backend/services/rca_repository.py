@@ -18,6 +18,7 @@ class RcaRepository:
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
+        # Enable foreign_keys so child rca_causes cascade cleanly and WAL for concurrent reads.
         conn = sqlite3.connect(self._db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")

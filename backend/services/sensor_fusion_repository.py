@@ -51,6 +51,7 @@ except ModuleNotFoundError:
         FusedObservation,
     )
 
+# Hard cap keeping sensor-fusion list queries bounded.
 _SCHEMA_VERSION = "1.0"
 _MAX_QUERY_LIMIT = min(SAGE_SENSOR_FUSION_MAX_ASSESSMENTS, 200)
 

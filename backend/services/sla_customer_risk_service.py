@@ -29,6 +29,7 @@ class SLACustomerRiskService:
         capacity_data = capacity_data or {}
         demand_data = demand_data or {}
         
+        # Drop any observation/effective timestamp strictly after assessment_timestamp to prevent look-ahead leakage.
         # 1. Process Evidence filtering out future leakage
         processed_evidence: List[SLAEvidence] = []
         for e_data in evidence_payloads:

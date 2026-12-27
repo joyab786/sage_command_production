@@ -23,6 +23,7 @@ import math
 from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime, timezone
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.config import (
         SAGE_DECISION_MAX_OPTIONS,

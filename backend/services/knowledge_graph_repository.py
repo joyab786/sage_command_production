@@ -43,6 +43,7 @@ except ModuleNotFoundError:
 logger = logging.getLogger("sagecommand.knowledge_graph.repo")
 
 
+# Abstract storage contract decoupling KnowledgeGraphService from SQLite specifics.
 class KnowledgeGraphRepository(ABC):
     """Abstract contract for Operational Knowledge Graph persistence."""
 

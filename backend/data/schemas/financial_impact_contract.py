@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, model_validator
 # Core Enumerations
 # ---------------------------------------------------------------------------
 
+# Tracks whether monetary figures are observed, derived, estimated, simulated, or unknown.
 class FinancialValueProvenance(str, Enum):
     """How a monetary value was established."""
     OBSERVED = "OBSERVED"       # Real value explicitly supplied by a trusted source

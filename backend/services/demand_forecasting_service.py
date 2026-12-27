@@ -26,6 +26,7 @@ class DemandForecastingService:
     def __init__(self, repository=demand_forecasting_repository):
         self.repository = repository
         
+        # Cap input history and forecast horizon counts to keep deterministic computation bounded.
         # Explicit bounds checking
         self.MAX_OBSERVATIONS = 1000
         self.MAX_FORECAST_POINTS = 365

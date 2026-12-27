@@ -10,6 +10,7 @@ except ModuleNotFoundError:
     from backend.data.schemas.incident import IncidentState, ActionState
 
 
+# Legacy umbrella decision model (newer analytical evaluations use `decision_engine_contract.py`).
 class DecisionObject(BaseModel):
     """
     SageCommand V3 Comprehensive Decision Object Contract.

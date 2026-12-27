@@ -12,6 +12,7 @@ from services.incident_repository import IncidentRepository
 
 logger = logging.getLogger(__name__)
 
+# Guarded lifecycle matrix matching IncidentModal.tsx; CANCELLED is terminal.
 # Valid state transitions mapping
 VALID_TRANSITIONS = {
     IncidentLifecycle.OPEN: [IncidentLifecycle.ACKNOWLEDGED, IncidentLifecycle.CLOSED, IncidentLifecycle.CANCELLED],

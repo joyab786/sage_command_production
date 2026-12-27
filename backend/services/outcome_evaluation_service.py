@@ -33,6 +33,7 @@ import uuid
 from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime, timezone, timedelta
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.config import (
         SAGE_OUTCOME_EVALUATION_ENABLED,

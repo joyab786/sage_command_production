@@ -32,6 +32,7 @@ except ModuleNotFoundError:
 # 1. ENUMS (Sections 2, 5, 6, 7, 10, 19, 21, 22)
 # =============================================================================
 
+# Separates observed ground truth from hypothetical simulated/derived counterfactual values.
 class SimulationClassification(str, Enum):
     """
     Architectural Classification of simulation values (Section 2).

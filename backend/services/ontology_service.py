@@ -16,6 +16,7 @@ from typing import Optional, List, Dict, Any, Tuple
 from datetime import datetime, timezone
 import logging
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.auth import Identity
     from data.schemas.ontology_contract import (

@@ -19,6 +19,7 @@ Calculation chain:
 from datetime import datetime, UTC
 from typing import Any, Dict, List, Optional, Tuple
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from data.schemas.financial_impact_contract import (
         AssumptionProvenance,

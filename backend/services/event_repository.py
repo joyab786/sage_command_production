@@ -35,6 +35,7 @@ class LegacyEventFingerprintError(EventRepositoryError):
     pass
 
 
+# SQLite persistence for canonical events with deterministic fingerprint replay/conflict checks.
 class EventRepository:
     def __init__(self, db_path: str = "sage_events.sqlite"):
         self.db_path = db_path

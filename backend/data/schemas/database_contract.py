@@ -56,6 +56,7 @@ class DataMode(str, Enum):
     HYBRID = "HYBRID"
 
 
+# Canonical error-code enum mapped to structured JSON error envelopes in database_routes.py.
 class GatewayErrorCode(str, Enum):
     """Canonical error codes for Database Connection Gateway."""
     AUTHENTICATION_REQUIRED = "AUTHENTICATION_REQUIRED"

@@ -38,6 +38,7 @@ except ModuleNotFoundError:
     )
 
 
+# Schema version recorded alongside stored sustainability assessments.
 _SCHEMA_VERSION = "1.0"
 
 

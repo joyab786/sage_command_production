@@ -52,6 +52,7 @@ class AnomalyDetectionService:
         start_ts = time.time()
         start_iso = datetime.now(timezone.utc).isoformat()
         
+        # Reject cross-tenant requests before querying twin/data-quality inputs.
         # Enforce scope boundaries
         if scope.tenant_id != identity.tenant_id:
             raise ValueError("Cross-tenant assessment strictly forbidden")

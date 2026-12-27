@@ -31,6 +31,7 @@ import json
 import re
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 
+# Reuse canonical evidence and confidence enums so SOP citations share provenance semantics.
 # Re-use canonical evidence and confidence types from Prompt 31 and Prompt 32
 try:
     from data.schemas.evidence_explainability_contract import (

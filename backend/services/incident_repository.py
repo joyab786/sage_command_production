@@ -22,6 +22,7 @@ class IncidentRepository:
         self._init_db()
 
     def _get_conn(self) -> sqlite3.Connection:
+        # WAL allows concurrent reads; foreign_keys protects incident child tables (history/notes/evidence).
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")

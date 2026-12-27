@@ -6,6 +6,7 @@ from datetime import datetime, UTC
 from pydantic import BaseModel, Field
 
 
+# Read-only predictive maintenance risk and provenance enums (Prompt 21).
 class RiskLevel(str, Enum):
     UNKNOWN = "UNKNOWN"
     LOW = "LOW"

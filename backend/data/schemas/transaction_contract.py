@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, ConfigDict, model_validator
 # 1. CENTRALIZED TRANSACTION ENUMS
 # =====================================================================
 
+# Note: docstring reflects Prompt 09 planning states; ExecutionGateway now uses the execution/recovery states too.
 class TransactionStatus(str, Enum):
     """
     Deterministic lifecycle states for a transaction.

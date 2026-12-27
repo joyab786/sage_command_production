@@ -40,6 +40,7 @@ MANDATORY_MISSION_NOTICE = (
 
 SCHEMA_VERSION = "3.0.0"
 
+# Blocks SQL statements, shell commands, and dynamic code execution inside mission text fields.
 # Anti-executable / Anti-smuggling pattern checks
 _DISALLOWED_PATTERNS = re.compile(
     r"(?i)\b(exec\s*\(|eval\s*\(|os\.system|subprocess\.|__import__|import\s+sys|"

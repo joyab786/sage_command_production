@@ -41,6 +41,7 @@ from pydantic import BaseModel, Field, model_validator
 # Core Enumerations
 # ---------------------------------------------------------------------------
 
+# Tracks whether sustainability metrics are observed, derived, estimated, simulated, or unknown.
 class SustainabilityValueProvenance(str, Enum):
     """How a sustainability value was established."""
     OBSERVED = "OBSERVED"

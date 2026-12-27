@@ -42,6 +42,8 @@ class ConnectionStatus(str, Enum):
     REVOKED = "REVOKED"
     INVALID_CONFIGURATION = "INVALID_CONFIGURATION"
 
+# Session-scoped container binding database connection metadata to Tenant -> Workspace -> Session.
+# Note: default_factory/default values keep legacy `*_default` and `plant_mumbai` fallbacks.
 class DatabaseContext(BaseModel):
     """
     Session-Scoped Database Context Container.

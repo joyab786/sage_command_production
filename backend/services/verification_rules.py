@@ -28,6 +28,7 @@ from datetime import datetime, timezone, timedelta
 import math
 import uuid
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.config import SAGE_VERIFICATION_DEFAULT_FRESHNESS_SECONDS
     from data.schemas.verification_contract import (

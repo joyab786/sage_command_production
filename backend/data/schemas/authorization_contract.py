@@ -39,6 +39,7 @@ class AuthzDecisionEffect(str, Enum):
     DENY = "DENY"
 
 
+# Machine-readable denial/allow codes recorded in AuthorizationDecision and audit logs.
 class AuthzReasonCode(str, Enum):
     """Standardized machine-readable reason codes for authorization decisions."""
     ALLOWED = "ALLOWED"

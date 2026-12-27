@@ -10,6 +10,7 @@ except ModuleNotFoundError:
     from backend.data.schemas.provenance import DataProvenance
 
 
+# Legacy internal event model (note: superseded by CanonicalEvent in `event_contract.py`).
 class IndustrialEvent(BaseModel):
     """
     Standardized internal event contract for SageCommand V3 event-driven architecture.

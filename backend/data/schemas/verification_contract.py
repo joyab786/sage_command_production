@@ -40,6 +40,7 @@ SCHEMA_VERSION = "3.0.0"
 RULE_SET_VERSION = "1.0.0"
 EVALUATOR_VERSION = "1.0.0"
 
+# Blocks SQL, shell, and dynamic-code patterns inside untrusted verification text fields.
 # Anti-executable / Anti-smuggling pattern checks
 _DISALLOWED_PATTERNS = re.compile(
     r"(?i)\b(exec\s*\(|eval\s*\(|os\.system|subprocess\.|__import__|import\s+sys|"

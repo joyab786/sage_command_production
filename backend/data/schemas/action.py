@@ -4,6 +4,7 @@ from typing import Dict, Any, Optional, Literal
 from pydantic import BaseModel, Field
 
 
+# Legacy lightweight action target schema (superseded for V3 APIs by `action_contract.py`).
 class ActionTarget(BaseModel):
     entity_type: str = Field(description="Type of entity being modified, e.g. SKU, Machine, Shipment")
     entity_id: str = Field(description="Unique ID of target entity")

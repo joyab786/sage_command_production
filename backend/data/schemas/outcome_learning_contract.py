@@ -46,6 +46,7 @@ except (ImportError, ModuleNotFoundError):
     )
     from backend.data.schemas.event_contract import EventCategory, EventSeverity, EventLifecycle
 
+# Version identifiers stamped on stored evaluations to keep metric comparisons reproducible.
 SCHEMA_VERSION = "3.0.0"
 EVALUATION_POLICY_VERSION = "1.0.0"
 METRIC_IMPLEMENTATION_VERSION = "1.0.0"

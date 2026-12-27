@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, ConfigDict, field_validator, model_valida
 # 1. CENTRALIZED POLICY ENUMS
 # =====================================================================
 
+# Deterministic policy outcomes resolved with precedence DENY > REQUIRE_APPROVAL > HOLD > ALLOW.
 class PolicyEffect(str, Enum):
     """Deterministic policy evaluation outcome."""
     ALLOW = "ALLOW"

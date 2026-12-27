@@ -30,6 +30,7 @@ import uuid
 from typing import Dict, Any, Optional, List, Tuple
 from datetime import datetime, timezone
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.config import (
         SAGE_CLOSED_LOOP_ENABLED,

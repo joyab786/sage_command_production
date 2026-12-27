@@ -28,6 +28,7 @@ class EventDeliveryRepository:
 
     def _init_db(self):
         with self._get_conn() as conn:
+            # Unique composite constraint deduplicates identical subscriptions for a tenant/scope.
             # Subscriptions
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS subscriptions (

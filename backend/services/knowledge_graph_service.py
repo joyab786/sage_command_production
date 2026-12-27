@@ -18,6 +18,7 @@ from typing import Optional, List, Dict, Any, Tuple, Set
 import sqlite3
 import logging
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.config import (
         DEFAULT_DB_PATH,

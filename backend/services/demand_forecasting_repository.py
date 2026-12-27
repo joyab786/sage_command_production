@@ -35,6 +35,7 @@ class DemandForecastingRepository:
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
+        # WAL + NORMAL sync balances read concurrency and durability for analytical forecast records.
         conn = sqlite3.connect(self._db_path, timeout=30.0)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")

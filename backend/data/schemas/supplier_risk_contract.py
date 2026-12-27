@@ -7,6 +7,7 @@ import pydantic
 from pydantic import BaseModel, Field
 from datetime import datetime, UTC
 
+# Domain enums and read-only evidence models for deterministic supplier risk scoring (Prompt 23).
 class SupplierRiskStatus(str, Enum):
     UNKNOWN = "UNKNOWN"
     LOW = "LOW"

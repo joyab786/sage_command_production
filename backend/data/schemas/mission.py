@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from datetime import datetime
 
 
+# Legacy mission schema retained for backward compatibility; newer code uses `mission_contract.py`.
 class MissionObject(BaseModel):
     """
     SageCommand V3 Autonomous Mission Object.

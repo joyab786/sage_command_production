@@ -26,6 +26,7 @@ import uuid
 from typing import Dict, Any, List, Optional, Tuple, Set
 from datetime import datetime, timezone, timedelta
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.config import (
         SAGE_VERIFICATION_MAX_TARGETS,

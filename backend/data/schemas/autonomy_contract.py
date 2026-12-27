@@ -37,6 +37,7 @@ MANDATORY_AUTONOMY_NOTICE = (
 
 SCHEMA_VERSION = "3.0.0"
 
+# Regex rejecting private keys, URI passwords, bearer tokens, secret assignments, and AWS keys in text fields.
 _SECRET_PATTERNS = re.compile(
     r"(?i)("
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|"

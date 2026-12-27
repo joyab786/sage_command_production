@@ -55,6 +55,7 @@ class DigitalTwinRepository:
 
     @staticmethod
     def _require_scope(tenant_id: str, workspace_id: str, op_name: str) -> Tuple[str, str]:
+        # Fail closed on missing/blank tenant or workspace before executing any twin query or write.
         norm_tenant = (tenant_id or "").strip() if isinstance(tenant_id, str) else ""
         norm_ws = (workspace_id or "").strip() if isinstance(workspace_id, str) else ""
         if not norm_tenant:

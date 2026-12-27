@@ -25,6 +25,7 @@ import uuid
 from typing import Dict, Any, List, Optional, Tuple, Set
 from datetime import datetime, timezone
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.auth import Identity
     from core.config import (

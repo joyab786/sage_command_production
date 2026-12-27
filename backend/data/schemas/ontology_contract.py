@@ -22,6 +22,7 @@ import uuid
 # 1. CONTROLLED ENTITY TYPE TAXONOMY
 # =====================================================================
 
+# Controlled taxonomy of industrial facilities, equipment, devices, logistics, and business entities.
 class EntityType(str, Enum):
     """
     Controlled vocabulary for industrial entities across discrete,

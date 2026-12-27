@@ -36,6 +36,7 @@ class SupplierRiskService:
         valid_observations = []
         data_quality_issues = []
         
+        # Normalize trailing `Z` (guarding against accidental double `+00:00`) before parsing ISO-8601.
         ts = as_of_timestamp.replace("Z", "+00:00")
         if ts.count("+00:00") > 1:
             ts = ts.replace("+00:00+00:00", "+00:00")

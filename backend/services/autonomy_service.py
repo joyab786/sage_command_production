@@ -21,6 +21,7 @@ import time
 import uuid
 from typing import Dict, Any, List, Optional, Tuple, Set, Union
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.auth import Identity
     from governance.audit import log_security_event

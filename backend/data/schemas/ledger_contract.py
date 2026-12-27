@@ -31,6 +31,7 @@ class ActorType(str, Enum):
     UNKNOWN = "UNKNOWN"
 
 
+# High-level audit event categories used for filtering and retention across the immutable ledger.
 class EventCategory(str, Enum):
     """Broad domain classification of ledger events."""
     SECURITY = "SECURITY"

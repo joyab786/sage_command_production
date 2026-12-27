@@ -49,6 +49,7 @@ except (ImportError, ModuleNotFoundError):
     )
     from backend.data.schemas.event_contract import EventCategory, EventSeverity, EventLifecycle
 
+# Contract version tags identifying schema and coordinator logic used in stored feedback records.
 SCHEMA_VERSION = "3.0.0"
 COORDINATOR_VERSION = "1.0.0"
 

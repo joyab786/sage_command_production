@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from datetime import datetime
 
 
+# Tracks origin, freshness, and simulation/inference flags across telemetry and decisions.
 class DataSourceType(str, Enum):
     REAL_DATA = "REAL_DATA"
     SIMULATED_DATA = "SIMULATED_DATA"

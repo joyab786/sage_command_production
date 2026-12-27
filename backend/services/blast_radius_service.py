@@ -47,6 +47,7 @@ except ModuleNotFoundError:
 
 logger = logging.getLogger(__name__)
 
+# Bounded BFS traversal service computing upstream/downstream impact over the Knowledge Graph.
 class BlastRadiusService:
     """
     Core Domain Service for Blast-Radius Intelligence.

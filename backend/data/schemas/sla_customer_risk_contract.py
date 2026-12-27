@@ -7,6 +7,7 @@ import pydantic
 from pydantic import BaseModel, Field
 from datetime import datetime, UTC
 
+# Domain enums and factor models for SLA compliance and customer risk analysis (Prompt 24).
 class SLARiskStatus(str, Enum):
     ON_TRACK = "ON_TRACK"
     AT_RISK = "AT_RISK"

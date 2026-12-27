@@ -17,6 +17,7 @@ import logging
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any, Tuple, Set
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.config import (
         SAGE_DT_FRESHNESS_STALE_SECONDS,

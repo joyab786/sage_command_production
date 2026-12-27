@@ -5,6 +5,7 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime, UTC
 from pydantic import BaseModel, Field
 
+# Domain contracts for deterministic demand-forecasting intelligence (Prompt 22).
 class Granularity(str, Enum):
     HOURLY = "HOURLY"
     DAILY = "DAILY"

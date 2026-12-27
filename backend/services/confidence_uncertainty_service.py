@@ -22,6 +22,7 @@ import hashlib
 import json
 import math
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.config import (
         SAGE_CONFIDENCE_MAX_EVIDENCE_ITEMS,

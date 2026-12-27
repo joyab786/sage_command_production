@@ -24,6 +24,7 @@ except ModuleNotFoundError:
     from backend.data.schemas.decision import DecisionObject
 
 
+# Core physical plant hierarchy models: Plant -> ProductionLine -> Machine -> Sensor.
 class Sensor(BaseModel):
     sensor_id: str = Field(description="Unique sensor identifier, e.g., TEMP-402, VIB-101")
     sensor_type: str = Field(description="Sensor classification, e.g. Temperature, Vibration, Pressure")

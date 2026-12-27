@@ -23,6 +23,7 @@ import json
 from typing import Dict, List, Optional, Any, Tuple, Set
 from datetime import datetime, timezone, timedelta
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.config import (
         SAGE_EXPLAINABILITY_MAX_GRAPH_DEPTH,

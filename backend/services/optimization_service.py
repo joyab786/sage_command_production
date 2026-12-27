@@ -37,6 +37,7 @@ import math
 import time
 from typing import Dict, List, Optional, Any, Tuple, Union
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.config import (
         SAGE_OPTIMIZATION_MAX_VARIABLES,

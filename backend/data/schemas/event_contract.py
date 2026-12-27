@@ -45,6 +45,7 @@ class EventCategory(str, Enum):
     TWIN = "TWIN"
 
 
+# Cross-subsystem links connecting a canonical event to ontology, twin, KG, and anomaly records.
 class EventReferences(BaseModel):
     """Structured references to objects/entities related to an event."""
     ontology_id: Optional[str] = Field(None, description="Ontology entity canonical ID")

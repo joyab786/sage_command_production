@@ -12,6 +12,7 @@ import threading
 from typing import Optional, List, Dict, Any, Tuple
 from datetime import datetime, timezone
 
+# Fallback import supports running from `backend/` or repository root.
 try:
     from core.config import SAGE_ONTOLOGY_DB_PATH
     from data.schemas.ontology_contract import (

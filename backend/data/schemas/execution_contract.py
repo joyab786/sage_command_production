@@ -10,6 +10,7 @@ from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, Field, ConfigDict
 
 
+# Distinct execution and recovery states (e.g., FAILED_OR_UNKNOWN vs PARTIALLY_RECOVERED vs ROLLED_BACK).
 class ExecutionStatus(str, Enum):
     """Lifecycle execution statuses."""
     PENDING = "PENDING"

@@ -22,6 +22,7 @@ except ImportError:
         AnomalyType, AnomalyStatus, AnomalySeverity, DetectorMethod, AnomalyEvidence, AnomalyAssessmentScope
     )
 
+# SQLite path defaults to local file unless overridden via SAGE_ANOMALY_DB_PATH.
 SAGE_ANOMALY_DB = os.getenv("SAGE_ANOMALY_DB_PATH", "v3_anomaly_db.sqlite")
 
 class AnomalyRepository:

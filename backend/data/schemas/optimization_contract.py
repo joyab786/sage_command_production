@@ -37,6 +37,7 @@ except ModuleNotFoundError:
 # 1. ENUMS (Sections 7, 8, 9, 10, 11, 13, 14, 15, 16, 21, 36, 39, 40)
 # =============================================================================
 
+# Planning scope granularity controlling bounded optimization variables and constraints.
 class DecisionScope(str, Enum):
     """Scope of optimization problem."""
     ENTITY = "ENTITY"

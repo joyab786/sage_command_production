@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 
+# Strict allowlist formats for JWT identifiers (`jti`) and SHA-256 hex digests stored in DB.
 JTI_PATTERN = re.compile(r"^[A-Za-z0-9._:\-]{1,128}$")
 SHA256_HEX_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 

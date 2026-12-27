@@ -38,6 +38,7 @@ MANDATORY_EXPLAINABILITY_NOTICE = "EXPLAINABILITY ANALYSIS ONLY — NOT AUTHORIZ
 ALGORITHM_VERSION = "1.0.0"
 CONTRACT_VERSION = "1.0.0"
 
+# Denylist blocking execution or dynamic-code keywords inside explainability transformation descriptions.
 FORBIDDEN_TRANSFORMATION_KEYWORDS = {
     "EXECUTE",
     "DISPATCH",
