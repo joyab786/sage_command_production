@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Inter, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
+// Load Google fonts once at the root layout and expose them as CSS variables.
 const inter = Inter({
   variable: "--font-inter",
   subsets: ["latin"],
@@ -13,11 +14,13 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+// Global HTML document metadata displayed in the browser tab and previews.
 export const metadata: Metadata = {
   title: "SageCommand OS // V2.0 — AI Command Center",
   description: "Next-generation LangGraph-orchestrated Omni-Agent COO and Command Center for industrial operations management.",
 };
 
+// Next.js App Router root layout wrapping every rendered page in shared font and body styling.
 export default function RootLayout({
   children,
 }: Readonly<{

@@ -38,6 +38,8 @@ const urgencyColors: Record<string, string> = {
   LOW: "bg-green-500/20 text-green-400 border border-green-500/40",
 };
 
+// Displays blast-radius exposure, pulsing origin rings, affected system cards, and cascading timeline.
+// Note: defaults financial exposure display to "$28,500 USD" when omitted from payload.
 export default function BlastRadiusDisplay({ data }: BlastRadiusProps) {
   if (!data) return null;
 

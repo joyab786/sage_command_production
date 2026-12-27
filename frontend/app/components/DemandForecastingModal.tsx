@@ -51,6 +51,7 @@ interface DemandForecast {
     model_version: string;
 }
 
+// Pure presentation modal rendering a pre-fetched DemandForecast trajectory, confidence band, and evidence.
 export function DemandForecastingModal({ 
     forecast, 
     onClose 

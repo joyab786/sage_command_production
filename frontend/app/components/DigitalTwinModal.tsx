@@ -69,6 +69,8 @@ interface DigitalTwinModalProps {
   initialEntityId?: string;
 }
 
+// Digital Twin viewer filtering ontology entities by twin-eligible types and loading current state + history.
+// Note: calls relative `/api/v3/...` endpoints via raw `fetch()` rather than `fetchSage`.
 export default function DigitalTwinModal({ isOpen, onClose, initialEntityId }: DigitalTwinModalProps) {
   const [activeTab, setActiveTab] = useState<"current" | "history" | "snapshots">("current");
   const [entities, setEntities] = useState<any[]>([]);

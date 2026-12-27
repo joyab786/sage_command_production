@@ -1,3 +1,4 @@
+// Tailwind v3 theme extensions defining the dark SageCommand palette, neon shadows, and animations.
 /** @type {import('tailwindcss').Config} */
 module.exports = {
   content: [

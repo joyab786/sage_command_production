@@ -32,6 +32,7 @@ const cardVariant = {
   },
 };
 
+// Three-card KPI strip displaying live status, threat count, and a static placeholder confidence metric.
 export default function MetricsRow({ systemStatus, guardrailPayload }: MetricsRowProps) {
   const metrics: MetricData[] = [
     {
@@ -48,6 +49,7 @@ export default function MetricsRow({ systemStatus, guardrailPayload }: MetricsRo
           ? "text-cyan-400"
           : "text-gray-500",
     },
+    // Note: "99.8%" is a hardcoded display placeholder rather than a live backend metric.
     {
       label: "AI Confidence Matrix",
       value: "99.8",

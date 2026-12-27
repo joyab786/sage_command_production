@@ -51,6 +51,7 @@ export default function OptimizationModal({
     }
   }, [isOpen]);
 
+  // Builds a demo optimization payload (default tenant/workspace scope) and calls `api.analyzeOptimization`.
   const handleRunOptimization = async () => {
     setIsLoading(true);
     setError(null);

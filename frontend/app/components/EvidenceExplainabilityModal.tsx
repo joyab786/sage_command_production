@@ -93,6 +93,7 @@ export default function EvidenceExplainabilityModal({
     }
   };
 
+  // Sends an explain request with default tenant/workspace scope via `fetchSage` and refreshes recent items.
   const handleExplain = async (typeToExplain = targetType, idToExplain = targetId) => {
     setIsLoading(true);
     setError(null);

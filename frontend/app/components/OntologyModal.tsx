@@ -52,6 +52,8 @@ interface OntologyModalProps {
   token?: string;
 }
 
+// Split master-detail browser for canonical ontology entities and their relationships.
+// Note: uses hardcoded localhost URLs and falls back to legacy `dev_token` Bearer header.
 export default function OntologyModal({ isOpen, onClose, token }: OntologyModalProps) {
   const [entities, setEntities] = useState<OntologyEntity[]>([]);
   const [selectedEntity, setSelectedEntity] = useState<OntologyEntity | null>(null);

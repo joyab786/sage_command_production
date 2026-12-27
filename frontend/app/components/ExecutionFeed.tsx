@@ -47,6 +47,8 @@ interface ExecutionFeedProps {
   onAbort: () => void;
 }
 
+// Displays live agent logs, vision diagnostics, blast radius summary, guardrail interrupts,
+// and structured policy decision banners with operator/manager approval controls.
 export default function ExecutionFeed({
   logs,
   guardrailPayload,
@@ -75,7 +77,7 @@ export default function ExecutionFeed({
       </div>
 
       <div className="flex-1 p-4 font-mono text-xs overflow-y-auto flex flex-col gap-3 scrollbar-hide">
-        {/* Boot verification */}
+        {/* Static visual boot confirmation banner */}
         <motion.div
           initial={{ opacity: 0, x: -10 }}
           animate={{ opacity: 1, x: 0 }}

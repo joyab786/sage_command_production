@@ -40,6 +40,8 @@ interface OmniHeaderProps {
 }
 
 
+// Top command bar presenting system status, active DB badge, modal launchers,
+// hidden file/image inputs, and a UI role toggle (real authz is enforced server-side).
 export default function OmniHeader({
   systemStatus,
   activeDbName,
@@ -335,7 +337,7 @@ export default function OmniHeader({
           label={isAnalyzingImage ? "Analyzing..." : "Hardware Vision"}
         />
 
-        {/* RBAC Role Toggle */}
+        {/* RBAC Role Toggle (client-side display/request role; backend verifies real permissions) */}
         <div className="flex items-center bg-black/60 border border-white/10 rounded p-0.5 font-mono text-[10px] relative">
           {/* Sliding highlight */}
           <motion.div

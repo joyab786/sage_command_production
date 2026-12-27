@@ -142,7 +142,8 @@ export default function SensorFusionModal({
   const [error, setError] = useState<string | null>(null);
   const [assessment, setAssessment] = useState<FusionAssessmentView | null>(null);
 
-  // Demo analytical trigger
+  // Demo analytical trigger: sends sample multi-modal telemetry (with default tenant/workspace)
+  // to the backend fusion endpoint via `fetchSage`.
   const runAnalysis = async () => {
     setLoading(true);
     setError(null);

@@ -74,6 +74,8 @@ interface AutonomyModalProps {
   onClose: () => void
 }
 
+// Read-only inspector for autonomy levels, active grants, capabilities, and evaluation decisions.
+// Note: uses hardcoded localhost URLs and legacy `dev_admin_token` Bearer auth header.
 export default function AutonomyModal({ isOpen, onClose }: AutonomyModalProps) {
   const [activeTab, setActiveTab] = useState<'levels' | 'grants' | 'capabilities' | 'decisions'>('levels')
   const [levels, setLevels] = useState<AutonomyLevelInfo[]>([])

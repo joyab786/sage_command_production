@@ -5,6 +5,7 @@ import { format } from "date-fns";
 import { X, Search, ShieldAlert, Cpu, Layers, Activity } from "lucide-react";
 import { fetchSage } from "../../lib/api";
 
+// Read-only Root-Cause Analysis modal calling `/api/v3/rca/analyze/{incident}` via `fetchSage`.
 export function RCAModal({ onClose, incidentId = "" }: { onClose: () => void; incidentId?: string }) {
   const [targetIncident, setTargetIncident] = useState(incidentId);
   const [evidenceIds, setEvidenceIds] = useState("");

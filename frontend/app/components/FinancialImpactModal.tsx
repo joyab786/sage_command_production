@@ -77,6 +77,8 @@ function fmtCategory(cat: string): string {
   return cat.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
 }
 
+// Analytical financial exposure modal calling `/api/v3/financial-impact/analyze` with explicit assumptions.
+// Note: sends hardcoded `tenant_default` and empty `evidence_payloads`/`assumptions` arrays by default.
 export default function FinancialImpactModal({
   isOpen,
   onClose,

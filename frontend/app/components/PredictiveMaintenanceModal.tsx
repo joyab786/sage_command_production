@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { analyzePredictiveMaintenance, getPredictiveMaintenanceAssessment } from "../../lib/api";
 
+// Read-only predictive maintenance modal calling `/v3/predictive-maintenance/analyze` (7-day horizon) via `fetchSage`.
 export function PredictiveMaintenanceModal({ 
   onClose,
   initialAssetId = ""

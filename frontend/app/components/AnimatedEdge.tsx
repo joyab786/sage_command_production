@@ -2,6 +2,7 @@
 import React from "react";
 import { getBezierPath, EdgeProps } from "reactflow";
 
+// Custom Bezier edge renderer adding blurred glow, flowing dashes, and SVG particle motion when active.
 export default function AnimatedEdge({
   id,
   sourceX,

@@ -35,6 +35,8 @@ interface ConfidenceUncertaintyModalProps {
   plantId?: string;
 }
 
+// Analytical inspector displaying multi-dimensional confidence scores, uncertainty decomposition, and history.
+// Note: defaults to `tenant_default` / `workspace_primary` / `dec_auto_001` when props are omitted.
 export default function ConfidenceUncertaintyModal({
   isOpen,
   onClose,

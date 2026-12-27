@@ -144,6 +144,8 @@ export default function WhatIfSimulationModal({
     setVariables(updated);
   };
 
+  // Sends the configured counterfactual variables and constraints (with default tenant/workspace)
+  // to the analytical What-If Simulation endpoint via `fetchSage`.
   const handleRunSimulation = async () => {
     setIsLoading(true);
     setError(null);

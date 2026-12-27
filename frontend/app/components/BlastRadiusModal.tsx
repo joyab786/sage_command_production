@@ -8,6 +8,8 @@ import {
 } from "lucide-react";
 import { analyzeBlastRadius } from "../../lib/api";
 
+// Interactive Blast-Radius modal calling `/v3/blast-radius/analyze` via `fetchSage`
+// and grouping impacted entities by traversal depth from the source node.
 export function BlastRadiusModal({ 
   onClose,
   initialEntityId = ""

@@ -31,6 +31,8 @@ interface AnomalyModalProps {
   onClose: () => void
 }
 
+// Read-only anomaly detection viewer listing detected statistical deviations and evidence.
+// Note: uses a hardcoded localhost URL and legacy `dev_admin_token` Bearer header.
 export default function AnomalyModal({ isOpen, onClose }: AnomalyModalProps) {
   const [anomalies, setAnomalies] = useState<AnomalyDetection[]>([])
   const [loading, setLoading] = useState(true)

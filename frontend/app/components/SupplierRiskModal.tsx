@@ -54,6 +54,7 @@ interface SupplierRiskModalProps {
     assessment: SupplierRiskAssessment | null;
 }
 
+// Pure presentation modal rendering a pre-fetched SupplierRiskAssessment with factor weights and exposure counts.
 export default function SupplierRiskModal({ isOpen, onClose, assessment }: SupplierRiskModalProps) {
     if (!isOpen) return null;
 

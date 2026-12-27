@@ -38,6 +38,8 @@ interface EventModalProps {
   onClose: () => void
 }
 
+// Read-only viewer for immutable canonical enterprise events.
+// Note: uses a hardcoded localhost URL and legacy `dev_admin_token` Bearer header.
 export default function EventModal({ isOpen, onClose }: EventModalProps) {
   const [events, setEvents] = useState<CanonicalEvent[]>([])
   const [loading, setLoading] = useState(true)

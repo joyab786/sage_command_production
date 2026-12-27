@@ -26,6 +26,7 @@ const listItem = {
   }),
 };
 
+// Time-travel checkpoint modal listing LangGraph snapshots and triggering rollback commands over WS.
 export default function TimelineModal({
   show,
   history,

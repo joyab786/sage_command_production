@@ -80,6 +80,8 @@ interface KnowledgeGraphModalProps {
   token?: string;
 }
 
+// Operational Knowledge Graph explorer covering active facts, neighbors, path search, validation, and inventory sync.
+// Note: uses relative `/api/v3/...` URLs with legacy `dev_token` Bearer auth header.
 export default function KnowledgeGraphModal({ isOpen, onClose, token }: KnowledgeGraphModalProps) {
   const [activeTab, setActiveTab] = useState<"facts" | "neighbors" | "path" | "validation">("facts");
   const [entities, setEntities] = useState<Array<{ entity_id: string; display_name: string; entity_type: string }>>([]);

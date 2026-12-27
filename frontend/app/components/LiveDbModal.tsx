@@ -11,6 +11,7 @@ interface LiveDbModalProps {
   onSubmit: (e: React.FormEvent) => void;
 }
 
+// Modal dialog accepting a masked database URI (input type="password") for V3 Gateway linking.
 export default function LiveDbModal({
   show,
   liveDbUri,

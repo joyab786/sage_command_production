@@ -40,7 +40,7 @@ export default function DecisionEngineModal({
   const [scenarioKey, setScenarioKey] = useState<"capacity" | "demand" | "maintenance">("capacity");
   const [currentEvaluation, setCurrentEvaluation] = useState<any | null>(null);
 
-  // Pre-configured analytical scenarios
+  // Pre-configured analytical demo scenarios (capacity, demand, maintenance) sent to `/v3/decision-engine/evaluate`.
   const scenarios = {
     capacity: {
       title: "Critical Line Capacity & Shift Reallocation",

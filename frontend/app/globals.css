@@ -1,3 +1,4 @@
+/* Tailwind CSS directives injecting base resets, component layers, and utility classes. */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -6,6 +7,7 @@
    SAGECOMMAND OS // V2.0 — GLOBAL STYLES & KEYFRAMES
    ═══════════════════════════════════════════════════════════════ */
 
+/* Dark full-viewport shell; individual dashboard panels manage their own internal scrollbars. */
 body {
   background-color: #020202;
   color: white;

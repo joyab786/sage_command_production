@@ -1,3 +1,4 @@
+// Client-side Next.js page because it holds live WebSocket state, DOM refs, and modal toggles.
 "use client";
 import React, { useState, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
@@ -32,6 +33,8 @@ import { getClientSessionId } from "@/lib/api";
 
 
 
+// Main SageCommand command-center shell: manages the live WebSocket tether, file/image uploads,
+// RBAC role switcher state, and visibility toggles for every domain intelligence modal.
 export default function ObsidianCommandCenter() {
   // --- CORE STATE ---
   const [ws, setWs] = useState<WebSocket | null>(null);
@@ -125,6 +128,8 @@ export default function ObsidianCommandCenter() {
   const imageInputRef = useRef<HTMLInputElement>(null);
 
   // --- WEBSOCKET TETHER (HttpOnly cookie authenticated; no URL token/session params) ---
+  // Routes real-time backend agent updates, security alerts, vision results, and chat replies
+  // into React state; closes the socket cleanly on component unmount.
   useEffect(() => {
     const wsUrl =
       process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000/ws/sage";
@@ -298,6 +303,8 @@ export default function ObsidianCommandCenter() {
     setShowTimelineModal(false);
   };
 
+  // Uploads a local SQLite/data file to `/upload-db` and prompts the copilot to inspect tables.
+  // Note: uses a hardcoded localhost URL and legacy `X-Session-ID` header without `credentials: "include"`.
   const handleFileUpload = async (
     event: React.ChangeEvent<HTMLInputElement>
   ) => {
@@ -341,6 +348,8 @@ export default function ObsidianCommandCenter() {
     }
   };
 
+  // Connects a remote PostgreSQL/MySQL/SQLite URI through the V3 Database Connection Gateway
+  // in READ_ONLY mode. Uses a hardcoded localhost URL and manual CSRF cookie header rather than `fetchSage`.
   const handleLiveDbConnect = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!liveDbUri.trim()) return;
@@ -530,6 +539,8 @@ export default function ObsidianCommandCenter() {
         }}
       />
 
+      {/* Note: DecisionTimeline, TransactionPlanModal, OntologyModal, and KnowledgeGraphModal
+          still receive a legacy placeholder `token="manager_token"` prop from earlier UI revisions. */}
       <DecisionTimeline
         isOpen={showAuditModal}
         onClose={() => setShowAuditModal(false)}

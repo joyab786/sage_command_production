@@ -16,6 +16,7 @@ interface CopilotPanelProps {
   isConnected: boolean;
 }
 
+// Right-hand Strategic Copilot chat panel with auto-scroll, connection badge, and WebSocket message form.
 export default function CopilotPanel({
   chatLog,
   chatInput,
@@ -25,6 +26,7 @@ export default function CopilotPanel({
 }: CopilotPanelProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
+  // Keep newest chat message scrolled into view whenever the log grows.
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;

@@ -75,6 +75,8 @@ interface OutcomeLearningModalProps {
   onClose: () => void
 }
 
+// Read-only inspector for closed-loop outcome evaluations and aggregate forecast metrics.
+// Note: uses hardcoded localhost URLs and legacy `dev_admin_token` Bearer header.
 export default function OutcomeLearningModal({ isOpen, onClose }: OutcomeLearningModalProps) {
   const [activeTab, setActiveTab] = useState<'evaluations' | 'metrics' | 'context'>('evaluations')
   const [evaluations, setEvaluations] = useState<EvaluationRecord[]>([])

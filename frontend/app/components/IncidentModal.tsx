@@ -32,6 +32,8 @@ const EVIDENCE_TYPES = [
   "DATA_QUALITY", "OPERATOR_NOTE", "EXTERNAL_REFERENCE"
 ];
 
+// Incident lifecycle modal polling `/api/v3/incidents` every 15s via `fetchSage`
+// and enforcing allowed state transitions via VALID_TRANSITIONS before calling PATCH.
 export function IncidentModal({ onClose }: { onClose: () => void }) {
   const [incidents, setIncidents] = useState<any[]>([]);
   const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(null);

@@ -9,6 +9,7 @@ interface NeuralFlowGraphProps {
   activeNode: string | null;
 }
 
+// Register custom React Flow node and edge renderers once at module scope to avoid remounts.
 const nodeTypes = { neuralNode: NeuralNode };
 const edgeTypes = { animatedEdge: AnimatedEdge };
 
@@ -102,6 +103,7 @@ const activeEdgeMap: Record<string, string[]> = {
   execution: [],
 };
 
+// Read-only React Flow canvas highlighting the active LangGraph agent node and outgoing edges.
 export default function NeuralFlowGraph({ activeNode }: NeuralFlowGraphProps) {
   const nodes = useMemo(() => {
     return baseNodes.map((node) => ({

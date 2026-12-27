@@ -8,6 +8,7 @@ interface SecurityAlertModalProps {
   onDismiss: () => void;
 }
 
+// Full-screen lockdown alert overlay shown when the backend security agent intercepts a threat.
 export default function SecurityAlertModal({
   alert,
   onDismiss,

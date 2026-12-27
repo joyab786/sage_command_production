@@ -140,6 +140,7 @@ export default function SustainabilityModal({
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
 
+  // Sends a sustainability scenario request (default `tenant_default`, empty assumptions/factors) via `fetchSage`.
   const runAnalysis = async () => {
     setLoading(true);
     setError(null);

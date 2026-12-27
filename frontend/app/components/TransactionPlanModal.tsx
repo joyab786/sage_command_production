@@ -42,6 +42,8 @@ interface TransactionPlanModalProps {
   token?: string;
 }
 
+// Transaction plan inspection modal supporting manual execute and rollback triggers.
+// Note: still uses hardcoded localhost URLs and legacy Bearer/X-Tenant-ID/X-Session-ID headers instead of `fetchSage`.
 export default function TransactionPlanModal({
   isOpen,
   onClose,

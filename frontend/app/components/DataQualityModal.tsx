@@ -9,6 +9,8 @@ interface DataQualityModalProps {
   token?: string;
 }
 
+// Data quality modal displaying assessments, issues, and rules, plus a manual assessment trigger.
+// Note: uses hardcoded localhost URLs, legacy `manager_token` Bearer header, and sample tenant/plant IDs.
 export default function DataQualityModal({ isOpen, onClose, token = "manager_token" }: DataQualityModalProps) {
   const [activeTab, setActiveTab] = useState<"assessments" | "issues" | "rules">("assessments");
   const [assessments, setAssessments] = useState<any[]>([]);

@@ -1,5 +1,7 @@
+// Base URL for the FastAPI backend; defaults to local dev server when env var is unset.
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
+// Reads a non-HttpOnly browser cookie (used for double-submit CSRF token extraction).
 function getCookieValue(name: string): string | null {
   if (typeof document === "undefined") return null;
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -11,6 +13,7 @@ export function getCsrfToken(): string | null {
   return getCookieValue("sage_csrf_token");
 }
 
+// Generates or reuses a client-side session identifier in localStorage for legacy header callers.
 export function getClientSessionId(): string {
   if (typeof window === "undefined") return "session_dev_client";
   let sid = localStorage.getItem("sage_session_id");
@@ -25,6 +28,7 @@ export function getClientSessionId(): string {
   return sid;
 }
 
+// Clears client-side session/token storage keys (HttpOnly cookies are cleared by the backend).
 export function resetClientSession(): void {
   if (typeof window !== "undefined") {
     localStorage.removeItem("sage_session_id");
@@ -32,6 +36,8 @@ export function resetClientSession(): void {
   }
 }
 
+// --- AUTH SESSION & REVOCATION API ---
+// Exchanges an external IdP Bearer token for server-managed HttpOnly session cookies.
 export async function exchangeIdpSession(idpJwt: string) {
   const res = await fetch(`${API_BASE}/api/v3/auth/session/exchange`, {
     method: "POST",
@@ -44,6 +50,7 @@ export async function exchangeIdpSession(idpJwt: string) {
   return res.json();
 }
 
+// Rotates the HttpOnly refresh cookie; requires matching X-CSRF-Token header.
 export async function refreshAuthSession(tenantId: string, workspaceId: string) {
   const csrf = getCsrfToken();
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -60,6 +67,7 @@ export async function refreshAuthSession(tenantId: string, workspaceId: string) 
   return res.json();
 }
 
+// Revokes the active server session and clears localStorage session keys even if request fails.
 export async function logoutAuthSession() {
   const csrf = getCsrfToken();
   const headers: Record<string, string> = {};
@@ -87,6 +95,8 @@ export async function revokeAuthSession(sessionId: string, reason: string = "use
   });
 }
 
+// Shared API fetch wrapper: sends HttpOnly cookies, attaches CSRF header on mutating
+// HTTP verbs, resets local session on 401, and extracts FastAPI error details.
 export async function fetchSage(endpoint: string, options: RequestInit = {}) {
   const method = (options.method || "GET").toUpperCase();
   const defaultHeaders: Record<string, string> = {};

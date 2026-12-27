@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { format } from "date-fns";
 import { fetchSage } from "../../lib/api";
 
+// Polls `/api/v3/event-bus/*` every 5s via `fetchSage` to display subscriptions, queue depth, and deliveries.
 export function EventBusModal({ onClose }: { onClose: () => void }) {
   const [status, setStatus] = useState<any>(null);
   const [subscriptions, setSubscriptions] = useState<any[]>([]);

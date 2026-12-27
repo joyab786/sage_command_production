@@ -9,6 +9,7 @@ interface SLACustomerRiskModalProps {
   customerId: string;
 }
 
+// Read-only SLA/customer risk viewer loading summaries via `api.getSLACustomerRiskSummary`.
 export default function SLACustomerRiskModal({ isOpen, onClose, customerId }: SLACustomerRiskModalProps) {
   const [loading, setLoading] = useState(false);
   const [assessments, setAssessments] = useState<any[]>([]);

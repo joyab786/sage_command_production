@@ -10,6 +10,7 @@ interface NeuralNodeData {
   variant?: "default" | "warning" | "threat" | "success";
 }
 
+// Color themes keyed by agent node role (default, warning, threat, success).
 const variantStyles = {
   default: {
     active: "bg-cyan-500/10 border-cyan-400 shadow-neon-cyan",
@@ -41,6 +42,7 @@ const variantStyles = {
   },
 };
 
+// Custom React Flow node card rendering STANDBY/ACTIVE status, pulsing rings, and top/bottom handles.
 export default function NeuralNode({ data }: { data: NeuralNodeData }) {
   const variant = data.variant || "default";
   const styles = variantStyles[variant];

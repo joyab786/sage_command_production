@@ -27,6 +27,8 @@ interface DecisionTimelineProps {
   token?: string;
 }
 
+// Append-only audit ledger timeline modal displaying fingerprinted backend events.
+// Note: still uses a hardcoded localhost URL and legacy Bearer/X-Tenant-ID headers instead of `fetchSage`.
 export default function DecisionTimeline({
   isOpen,
   onClose,
