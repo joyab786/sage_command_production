@@ -37,6 +37,7 @@ class ConnectionRegistry:
         connection_id: str
     ) -> Optional[DatabaseContext]:
         """Look up a DatabaseContext by explicit tenant, workspace, session, and connection IDs."""
+        # Every lookup refreshes the context's last-accessed timestamp via touch().
         with self._lock:
             key = self._make_key(tenant_id, workspace_id, session_id, connection_id)
             ctx = self._registry.get(key)
@@ -63,6 +64,7 @@ class ConnectionRegistry:
     @property
     def contexts(self) -> Dict[str, DatabaseContext]:
         """Thread-safe snapshot dictionary of all registered contexts."""
+        # Return a shallow copy so callers can iterate safely after releasing _lock.
         with self._lock:
             return dict(self._registry)
 

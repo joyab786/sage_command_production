@@ -77,6 +77,7 @@ except ModuleNotFoundError:
 logger = logging.getLogger("sagecommand.transaction")
 
 
+# Whitelisted AST operators for business invariant evaluation (no eval(), calls, or attribute access).
 _SAFE_BINOPS = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
@@ -112,6 +113,8 @@ def evaluate_invariant_expression(expr: str, ctx: Dict[str, Any]) -> Tuple[Optio
         return None, f"INVALID_EXPRESSION: {exc}"
 
     def _eval(node):
+        # Strictly recurse only over literals, named context values, boolean/unary/add/sub ops,
+        # and comparisons; any other AST node raises ValueError and fails closed as None.
         if isinstance(node, ast.Expression):
             return _eval(node.body)
         if isinstance(node, ast.Constant):
@@ -285,7 +288,7 @@ class TransactionPlanner:
         Synthesizes a deterministic TransactionPlan from a validated Action.
         Side effects = False, Execution permitted = False.
         """
-        # 1. Enforce Data Mode Rule: SIMULATION cannot promote to REAL
+        # 1. Enforce Data Mode Rule: SIMULATION cannot promote to REAL (prevents sandbox escape)
         plan_data_mode = action.data_mode
         if data_mode_override:
             if action.data_mode == "SIMULATION" and data_mode_override.upper() == "REAL":
@@ -476,7 +479,8 @@ class TransactionPlanner:
                 source="REQUIRES_LIVE_DB"
             ))
 
-        # 2. Action-Specific Domain Preconditions (no fabricated OPERATIONAL/ACTIVE defaults)
+        # 2. Action-Specific Domain Preconditions (no fabricated OPERATIONAL/ACTIVE defaults;
+        # live DB values must be verified before execution rather than trusting planning-time booleans).
         if act_type in ("MOVE_INVENTORY", "REORDER_INVENTORY", "ADJUST_REORDER_POINT"):
             raw_qty = params.get("quantity")
             if raw_qty is None:
@@ -659,7 +663,7 @@ class TransactionValidationService:
 
         plan = transaction.plan
 
-        # 1. Action Existence & Hash Integrity
+        # 1. Action Existence & Hash Integrity (detects both action tampering and post-plan drift)
         action = self.store.get(plan.action_id)
         if not action:
             blocking_reasons.append(f"Bound Action '{plan.action_id}' not found in Action Store.")
@@ -677,7 +681,7 @@ class TransactionValidationService:
             blocking_reasons.append("Tenant isolation violation: Transaction tenant does not match identity context.")
             reason_codes.append("TENANT_ISOLATION_VIOLATION")
 
-        # 3. Expiration Check (never swallow invalid timestamps)
+        # 3. Expiration Check (never swallow invalid timestamps — parse failures block validation)
         now_dt = datetime.now(timezone.utc)
         try:
             exp_dt = datetime.fromisoformat(plan.expires_at.replace("Z", "+00:00"))
@@ -697,7 +701,7 @@ class TransactionValidationService:
             blocking_reasons.append("Simulation transaction cannot be promoted to REAL data mode.")
             reason_codes.append("DATA_MODE_PROMOTION_PROHIBITED")
 
-        # 5. Live State Inspection (when DB engine provided)
+        # 5. Live State Inspection (when DB engine provided; populates live_ctx for Steps 6 & 7)
         live_ctx: Dict[str, Any] = {}
         if plan.estimated_cost and isinstance(plan.estimated_cost, dict) and plan.estimated_cost.get("value") is not None:
             live_ctx["estimated_cost"] = plan.estimated_cost["value"]
@@ -757,7 +761,8 @@ class TransactionValidationService:
                 else:
                     warnings.append(f"Live state unavailable during planning: {live_err}")
 
-        # 6. Preconditions Verification (never trust stale hardcoded True for REQUIRES_LIVE_DB)
+        # 6. Preconditions Verification (never trust stale hardcoded True for REQUIRES_LIVE_DB;
+        # when require_live_state=True, missing observations fail closed as UNKNOWN).
         checked_preconditions = []
         for prec in plan.preconditions:
             prec_dict = prec.model_dump()
@@ -797,7 +802,8 @@ class TransactionValidationService:
                 prec_dict["outcome"] = "SATISFIED"
             checked_preconditions.append(prec_dict)
 
-        # 7. Business Invariants Evaluation (real AST evaluation — never fake ENFORCED)
+        # 7. Business Invariants Evaluation (real AST evaluation — never fake ENFORCED;
+        # unknown operands block execution when require_live_state=True).
         checked_invariants = []
         for inv in plan.invariants:
             inv_dict = inv.model_dump()
@@ -1270,6 +1276,7 @@ class TransactionService:
             raise PermissionError(f"Approval denied: {auth_dec.reason}")
 
         # Two-person rule: proposer/requester cannot self-approve a guarded transaction
+        # (also re-checked atomically inside record_approval_atomic()).
         if tx.plan.requires_approval and tx.requested_by and tx.requested_by == identity.user_id:
             log_security_event(
                 "TRANSACTION_SELF_APPROVAL_DENIED",
@@ -1342,6 +1349,8 @@ class TransactionService:
                 }
             )
         except Exception as e:
+            # Lifecycle audit emission here is best-effort; ExecutionGateway enforces
+            # fail-closed durable audit persistence separately for operational writes.
             logger.error(f"Failed to record audit event for transaction '{transaction_id}': {e}")
 
 

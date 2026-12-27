@@ -71,6 +71,7 @@ class AuditLedgerService:
         tenant_id: str,
         category: EventCategory = EventCategory.SYSTEM,
         event_status: EventStatus = EventStatus.SUCCESS,
+        # Fallback defaults retain legacy compatibility; callers should pass explicit tenant/workspace scope.
         workspace_id: str = "workspace_default",
         session_id: Optional[str] = None,
         plant_id: Optional[str] = None,
@@ -134,13 +135,13 @@ class AuditLedgerService:
             authorization_version=authorization_version
         )
 
-        # 3. Compute Deterministic Hash
+        # 3. Compute Deterministic Hash (SHA-256 fingerprint of canonical event fields)
         event.finalize_hash()
 
-        # 4. Append to Storage
+        # 4. Append to Storage (idempotent per tenant + event_id)
         stored_event = self.repository.append(event)
 
-        # 5. Notify in-process subscribers (e.g. WebSockets)
+        # 5. Notify in-process subscribers (best-effort so observer errors never fail audit writes)
         for sub in self._subscribers:
             try:
                 sub(stored_event)
@@ -161,6 +162,7 @@ class AuditLedgerService:
         """
         Bridges legacy log_security_event calls into the persistent Ledger.
         """
+        # Legacy bridge defaults to tenant_default when caller omits tenant_id.
         actor = LedgerActor(
             actor_type=ActorType.ADMIN if "admin" in user_id.lower() else ActorType.USER,
             actor_id=user_id,
@@ -212,6 +214,7 @@ class AuditLedgerService:
         policy_evt: Optional[LedgerEvent] = None
         sim_evt: Optional[LedgerEvent] = None
 
+        # Select the latest matching proposal, authz, policy, and simulation events in sequence order.
         for e in events:
             if e.event_type == EventType.ACTION_PROPOSED.value:
                 proposal_evt = e
@@ -250,6 +253,7 @@ class AuditLedgerService:
             evidence_refs=evidence_list,
             authorization_decision_id=authz_evt.event_id if authz_evt else None,
             policy_decision_id=policy_evt.event_id if policy_evt else None,
+            # Legacy decision-record view leaves approval/execution/verification IDs unset here.
             approval_id="NOT_AVAILABLE",
             execution_id="NOT_AVAILABLE",
             verification_id="NOT_AVAILABLE",

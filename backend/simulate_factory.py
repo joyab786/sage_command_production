@@ -11,10 +11,12 @@ try:
 except (ImportError, ModuleNotFoundError):
     from backend.core import config as cfg
 
+# Standalone CLI copy of the simulator targeting the local dynamic_datacore.sqlite file.
 DB_PATH = "./dynamic_datacore.sqlite"
 
 
 def _assert_simulator_allowed() -> None:
+    # Hard safety gate: synthetic mutations must never run against production configs.
     if cfg.IS_PRODUCTION:
         raise RuntimeError("Factory simulator is strictly prohibited in production (SAGE_ENV=production).")
 
@@ -85,6 +87,7 @@ def inject_random_anomaly(db_path: str = DB_PATH) -> Dict[str, Any]:
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
     
+    # Randomly select one synthetic disruption scenario to mutate SQLite telemetry.
     anomaly_type = random.choice(["stock_depletion", "shipment_delay", "price_spike"])
     anomaly_summary = {}
     
@@ -147,6 +150,7 @@ async def run_factory_simulation_loop(interval_seconds: int = 40):
     Background asynchronous loop running on `interval_seconds` cycle.
     Strictly disabled in production and requires explicit SAGE_SIMULATOR_ENABLED=true.
     """
+    # Double gate: block in production AND require explicit opt-in flag in dev/test.
     _assert_simulator_allowed()
     if not cfg.SAGE_SIMULATOR_ENABLED:
         print(" [Factory Simulator] Disabled (SAGE_SIMULATOR_ENABLED is false).")
@@ -161,6 +165,7 @@ async def run_factory_simulation_loop(interval_seconds: int = 40):
         except Exception as e:
             print(f" [Factory Simulator] Error in simulation loop: {e}")
 
+# Allows manual non-production smoke testing via `python backend/simulate_factory.py`.
 if __name__ == "__main__":
     print("Running Factory Simulator standalone test...")
     init_simulator_db()

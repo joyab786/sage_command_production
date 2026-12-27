@@ -93,7 +93,9 @@ except ModuleNotFoundError:
 
 logger = logging.getLogger("sagecommand.execution_gateway")
 
+# Strict identifier regex used whenever column names are interpolated into SQL text.
 _SAFE_IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+# Allowlist of relational operational tables permitted in execution and compensating rollback.
 _ALLOWED_OPERATIONAL_TABLES = frozenset({
     "inventory",
     "orders",
@@ -106,6 +108,7 @@ _ALLOWED_OPERATIONAL_TABLES = frozenset({
     "notifications",
     "slas",
 })
+# Tables where every operational mutation and read-back must be scoped to an explicit plant_id.
 _PLANT_SCOPED_TABLES = frozenset({
     "inventory",
     "orders",
@@ -143,6 +146,8 @@ def _compute_idempotency_scope_hash(
     dry_run: bool,
     key: str,
 ) -> str:
+    # Bind every idempotency key to caller, session, action/tx, parameters, and dry_run flag
+    # so reusing a key across different operations is rejected with 409 IDEMPOTENCY_CONFLICT.
     canonical = {
         "tenant_id": tenant_id,
         "workspace_id": workspace_id,
@@ -246,7 +251,7 @@ class ExecutionGateway:
                 "Session database connection is READ_ONLY. Explicit READ_WRITE or ADMIN access mode is required.",
             )
 
-        # Prefer most recently added/used RW connection
+        # Prefer most recently added/used RW connection in the caller's session.
         chosen = rw_conns[-1]
         try:
             _, engine, _, _ = self.gateway.manager.get_connection(
@@ -282,6 +287,7 @@ class ExecutionGateway:
         return engine, chosen
 
     def _assert_autonomous_allowed(self, identity: Identity, req: ExecutionRequest) -> None:
+        # Treat both explicit autonomous=True flags and `agent_*` identities as autonomous writes.
         is_autonomous = bool(req.autonomous) or str(identity.user_id).startswith("agent_")
         if is_autonomous and not config_mod.SAGE_AUTONOMOUS_EXECUTION_ENABLED:
             log_security_event(
@@ -322,6 +328,7 @@ class ExecutionGateway:
         """Strictly verifies TTL expiry on BOTH tx.expires_at and tx.plan.expires_at.
         Never swallows parse errors or ExecutionGatewayException.
         """
+        # Check both outer tx.expires_at and inner plan.expires_at; parse failures never pass.
         candidates = []
         if tx.expires_at:
             candidates.append(tx.expires_at)
@@ -334,6 +341,7 @@ class ExecutionGateway:
                 if exp_dt.tzinfo is None:
                     exp_dt = exp_dt.replace(tzinfo=timezone.utc)
             except (ValueError, TypeError) as parse_err:
+                # Only catch timestamp parsing errors — ExecutionGatewayException is raised outside try.
                 self.tx_repo.update_status(
                     tx.transaction_id,
                     tenant_id,
@@ -387,7 +395,7 @@ class ExecutionGateway:
             raise ExecutionGatewayException(401, "MISSING_SESSION", "Session context required for action execution.")
         self._assert_autonomous_allowed(identity, req)
 
-        # Gate 3a: Lookup Action
+        # Gate 3a: Lookup Action (tenant-scoped first; separate cross-tenant probe returns 403 vs 404)
         action = self.store.get_by_id(action_id, identity.tenant_id)
         if not action:
             cross_tenant = self.store.find_existing_by_id(action_id)
@@ -424,7 +432,7 @@ class ExecutionGateway:
             if cached is not None:
                 return cached
 
-        # Gate 2: Authorization & Separation of Duties
+        # Gate 2: Authorization & Separation of Duties (pure ADMINISTRATOR cannot execute writes)
         caller_roles = [r.upper() for r in (getattr(identity, "roles", []) or [])]
         if "ADMINISTRATOR" in caller_roles and not any(
             r in ("OPERATOR", "PLANT_MANAGER", "MAINTENANCE_ENGINEER", "SUPPLY_CHAIN_MANAGER") for r in caller_roles
@@ -519,7 +527,7 @@ class ExecutionGateway:
             )
             raise ExecutionGatewayException(403, "POLICY_VIOLATION", f"Policy revalidation denied execution: {pol_decision.explanation}")
 
-        # Gate 9: Concurrency Lock Acquisition
+        # Gate 9: Concurrency Lock Acquisition (in-process lock preventing duplicate concurrent action writes)
         resource_key = f"{action.tenant_id}:{ws_id}:{action.target.resource_type.value}:{action.target.resource_id}"
         lock = self._get_resource_lock(resource_key)
         if not lock.acquire(blocking=False):
@@ -776,6 +784,7 @@ class ExecutionGateway:
             )
 
         # Gate 5: Full Canonical Hash Integrity, Envelope Consistency & Expiry (NEVER swallowed)
+        # Re-hash the persisted plan and compare against both stored plan hash and outer envelope.
         self._verify_envelope_matches_plan(tx)
         computed_hash = None
         if tx.plan:
@@ -1014,6 +1023,7 @@ class ExecutionGateway:
             )
             return result
 
+        # Never return a partial-write success if recording the authoritative outcome fails.
         except ExecutionGatewayException as gw_err:
             # Never let a fenced-out worker overwrite coordination or action state
             if gw_err.code == "LEASE_FENCED_OUT":
@@ -1384,6 +1394,7 @@ class ExecutionGateway:
             for idx in (insp.get_indexes(table) or []):
                 if idx.get("unique"):
                     opts = idx.get("dialect_options") or {}
+                    # Partial unique indexes cannot guarantee uniqueness across the whole table.
                     if opts.get("sqlite_where") or opts.get("postgresql_where"):
                         continue
                     icols = [c for c in (idx.get("column_names") or []) if c]
@@ -1463,6 +1474,7 @@ class ExecutionGateway:
                     err_code,
                     f"{stage} read-back mismatch on '{table}.{k}': expected {exp_v!r}, observed {rb.get(k)!r}.",
                 )
+        # Compare expected updated fields AND verify unchanged columns did not drift.
         if isinstance(before_row, dict):
             for k, orig_v in before_row.items():
                 if k not in expected and k != pk_col and (not use_plant or k != "plant_id"):
@@ -1494,6 +1506,8 @@ class ExecutionGateway:
                 "Operational DB lacks 'execution_fence_v3' table (non-production); relying on coordination-DB fencing only."
             )
             return
+        # Monotonic UPSERT: only advances fence when incoming token is strictly higher,
+        # or re-enters idempotently for the same (fencing_token, worker_id) holder.
         now_iso = datetime.now(timezone.utc).isoformat()
         conn.execute(
             text("""
@@ -1554,6 +1568,7 @@ class ExecutionGateway:
         params = action.parameters or {}
         act_type = action.action_type
 
+        # Mapping from supported ActionType enum values to allowlisted SQL table names.
         table_map = {
             ActionType.ADJUST_REORDER_POINT: "inventory",
             ActionType.MOVE_INVENTORY: "inventory",
@@ -1598,6 +1613,7 @@ class ExecutionGateway:
         has_plant_col = "plant_id" in target_cols
         plant_id = self._require_plant_id(action, target_table, has_plant_col)
 
+        # Verify PK/UNIQUE constraint covers every predicate column for single-row UPDATE actions.
         single_row_pk_map = {
             ActionType.ADJUST_REORDER_POINT: ("sku", True),
             ActionType.MOVE_INVENTORY: ("sku", True),
@@ -2151,6 +2167,7 @@ class ExecutionGateway:
         failed_steps: List[Dict[str, Any]] = []
         total_images = len(before_images)
 
+        # Execute compensation steps in reverse order so multi-step changes unwind LIFO.
         for rev_pos, img in enumerate(reversed(before_images)):
             orig_idx = total_images - 1 - rev_pos
             table = str(img.get("table", ""))
@@ -2173,6 +2190,7 @@ class ExecutionGateway:
                 _checkpoint_step(orig_idx, "FAILED", err=err_msg)
                 continue
 
+            # DELETE compensation is intentionally rejected until full row capture/FK-safe restore exists.
             if op == "DELETE":
                 err_msg = "DELETE_COMPENSATION_UNSUPPORTED"
                 failed_steps.append({"step": orig_idx, "table": table, "pk": pk_val, "error": err_msg})
@@ -2211,6 +2229,8 @@ class ExecutionGateway:
                             raise ValueError("No restorable columns in before_row.")
                         sel_cols = ", ".join(update_cols)
 
+                        # Idempotent retry support: if a prior crash happened right after restoring
+                        # and checkpointing this row, accept it without re-running UPDATE.
                         if prior_state == "RESTORED_VERIFIED":
                             prev_rows = conn.execute(text(f"SELECT {sel_cols} FROM {table} WHERE {where_sql}"), base_bind).mappings().fetchmany(2)
                             if len(prev_rows) == 1 and all(_strict_eq(prev_rows[0].get(c), before_row[c]) for c in update_cols):

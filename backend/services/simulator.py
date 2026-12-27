@@ -13,6 +13,7 @@ except (ImportError, ModuleNotFoundError):
 
 
 def _assert_simulator_allowed() -> None:
+    # Hard safety gate: synthetic mutations must never run against production configs.
     if cfg.IS_PRODUCTION:
         raise RuntimeError("Factory simulator is strictly prohibited in production (SAGE_ENV=production).")
 
@@ -84,6 +85,7 @@ def inject_random_anomaly(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
     
+    # Randomly select one synthetic disruption scenario to mutate SQLite telemetry.
     anomaly_type = random.choice(["stock_depletion", "shipment_delay", "price_spike"])
     anomaly_summary = {}
     
@@ -146,6 +148,7 @@ async def run_factory_simulation_loop(interval_seconds: int = 40):
     Background asynchronous loop running on `interval_seconds` cycle.
     Strictly disabled in production and requires explicit SAGE_SIMULATOR_ENABLED=true.
     """
+    # Double gate: block in production AND require explicit opt-in flag in dev/test.
     _assert_simulator_allowed()
     if not cfg.SAGE_SIMULATOR_ENABLED:
         print(" [Factory Simulator] Disabled (SAGE_SIMULATOR_ENABLED is false).")

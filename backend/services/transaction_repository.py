@@ -251,6 +251,8 @@ class SQLiteTransactionRepository(TransactionRepository):
         with self._lock:
             conn = self._get_connection()
             try:
+                # transactions_v3 coordinates multi-worker execution leases, monotonic fencing tokens,
+                # plan hashes, approval evidence, and captured before-images for recovery.
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS transactions_v3 (
                         transaction_id TEXT PRIMARY KEY,
@@ -285,7 +287,8 @@ class SQLiteTransactionRepository(TransactionRepository):
                         fencing_token INTEGER NOT NULL DEFAULT 0
                     );
                 """)
-                # Backward-compatible migration for existing SQLite files
+                # Backward-compatible migration adds new columns to pre-existing SQLite files
+                # in place without discarding historical transaction records.
                 existing_cols = {
                     r[1] for r in conn.execute("PRAGMA table_info(transactions_v3);").fetchall()
                 }
@@ -306,6 +309,8 @@ class SQLiteTransactionRepository(TransactionRepository):
                     if col not in existing_cols:
                         conn.execute(f"ALTER TABLE transactions_v3 ADD COLUMN {col} {col_def};")
 
+                # Persistent idempotency cache scoped per (tenant_id, workspace_id, key) and
+                # bound to scope_hash so reusing a key for a different action is rejected.
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS execution_idempotency_v3 (
                         tenant_id TEXT NOT NULL,
@@ -344,6 +349,8 @@ class SQLiteTransactionRepository(TransactionRepository):
                 transaction.updated_at = now_iso
                 before_images_json = json.dumps(transaction.before_images or [], default=str)
 
+                # Explicit ownership check inside BEGIN IMMEDIATE prevents cross-tenant
+                # or cross-workspace overwrites on conflicting transaction_id.
                 conn.execute("BEGIN IMMEDIATE")
                 in_tx = True
                 existing = conn.execute(
@@ -576,6 +583,7 @@ class SQLiteTransactionRepository(TransactionRepository):
                     in_tx = False
                     return False, "INVALID_STATUS", cur_status, None
                 # Enforce envelope-vs-plan consistency and check BOTH expiry fields atomically
+                # so modifying only the outer column or inner JSON cannot bypass expiry.
                 exp_candidates = []
                 if exp_raw:
                     exp_candidates.append(exp_raw)
@@ -626,6 +634,8 @@ class SQLiteTransactionRepository(TransactionRepository):
                         in_tx = False
                         return False, "EXPIRED", TransactionStatus.EXPIRED.value, None
 
+                # Increment fencing_token atomically on every claim so any previously paused
+                # worker holding an older token cannot commit late writes or outcomes.
                 new_tok = int(cur_tok or 0) + 1
                 res = conn.execute(
                     """
@@ -735,6 +745,8 @@ class SQLiteTransactionRepository(TransactionRepository):
                 now_iso = datetime.now(timezone.utc).isoformat()
                 conn.execute("BEGIN IMMEDIATE")
                 in_tx = True
+                # Compare-and-swap on lease_owner + fencing_token fences out stale workers
+                # when persisting captured before-images for rollback recovery.
                 if expected_fencing_token is not None:
                     res = conn.execute(
                         """
@@ -812,7 +824,8 @@ class SQLiteTransactionRepository(TransactionRepository):
                         conn.execute("ROLLBACK")
                         in_tx = False
                         raise ValueError(f"Transaction '{transaction_id}' cannot be approved in status '{tx.status.value}'.")
-                # Enforce two-person rule atomically inside BEGIN IMMEDIATE
+                # Enforce two-person rule atomically inside BEGIN IMMEDIATE so concurrent
+                # requester/approver updates cannot violate separation of duties.
                 if tx.plan.requires_approval and tx.requested_by and tx.requested_by == approved_by:
                     conn.execute("ROLLBACK")
                     in_tx = False
@@ -848,6 +861,8 @@ class SQLiteTransactionRepository(TransactionRepository):
                         conn.execute("COMMIT")
                         in_tx = False
                         raise ValueError("TRANSACTION_EXPIRED: Cannot approve an expired transaction.")
+                # Bind approval_plan_hash to the recomputed canonical plan hash so any
+                # post-approval tampering of safety-relevant fields is detected at execution.
                 actual_hash = tx.plan.compute_hash()
                 if tx.plan.transaction_plan_hash and tx.plan.transaction_plan_hash != actual_hash:
                     conn.execute("ROLLBACK")
@@ -1060,6 +1075,8 @@ class SQLiteTransactionRepository(TransactionRepository):
                     conn.execute("ROLLBACK")
                     in_tx = False
                     return False, "LEASE_STILL_ACTIVE", cur_status, None
+                # Reconciler claims ownership by bumping fencing_token without changing status,
+                # permanently fencing the original stalled worker before inspecting operational DB state.
                 new_tok = int(cur_tok or 0) + 1
                 res = conn.execute(
                     """
@@ -1142,6 +1159,8 @@ class SQLiteTransactionRepository(TransactionRepository):
                     conn.execute("ROLLBACK")
                     in_tx = False
                     return False, "LEASE_STILL_ACTIVE", cur_status, None
+                # Reclaim transitions a stale lease to a terminal/recovery state while bumping
+                # fencing_token and clearing lease_owner so the crashed worker cannot resume.
                 new_tok = int(cur_tok or 0) + 1
                 res = conn.execute(
                     """
@@ -1201,6 +1220,8 @@ class SQLiteTransactionRepository(TransactionRepository):
                 now_iso = datetime.now(timezone.utc).isoformat()
                 conn.execute("BEGIN IMMEDIATE")
                 in_tx = True
+                # Persist final execution outcome and release lease atomically; when fenced,
+                # rowcount == 0 proves a newer worker superseded this attempt.
                 if expected_fencing_token is not None:
                     res = conn.execute(
                         """
@@ -1319,6 +1340,7 @@ class SQLiteTransactionRepository(TransactionRepository):
                     "SELECT scope_hash FROM execution_idempotency_v3 WHERE tenant_id = ? AND workspace_id = ? AND idempotency_key = ?;",
                     (tenant_id, workspace_id, idempotency_key),
                 ).fetchone()
+                # Reject idempotency key reuse when the payload/action scope_hash differs.
                 if existing:
                     if existing[0] != scope_hash:
                         conn.execute("ROLLBACK")

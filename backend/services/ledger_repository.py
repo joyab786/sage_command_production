@@ -88,6 +88,7 @@ class SQLiteAuditLedgerRepository(AuditLedgerRepository):
         self._db_path = db_path
         self._is_memory = (db_path == ":memory:" or "mode=memory" in db_path)
         self._shared_conn = None
+        # Keep one shared connection for in-memory SQLite so schema/rows survive across calls.
         if self._is_memory:
             self._shared_conn = sqlite3.connect(":memory:", check_same_thread=False, timeout=15.0)
             self._shared_conn.row_factory = sqlite3.Row
@@ -217,7 +218,7 @@ class SQLiteAuditLedgerRepository(AuditLedgerRepository):
         with self._lock:
             conn = self._get_connection()
             try:
-                # 1. Idempotency Check
+                # 1. Idempotency Check: return existing row if (event_id, tenant_id) already exists.
                 existing_row = conn.execute(
                     "SELECT * FROM audit_ledger_v3 WHERE event_id = ? AND tenant_id = ?",
                     (event.event_id, event.tenant_id)
@@ -225,7 +226,8 @@ class SQLiteAuditLedgerRepository(AuditLedgerRepository):
                 if existing_row:
                     return self._row_to_event(existing_row)
 
-                # 2. Sequence Calculation within tenant
+                # 2. Sequence Calculation within tenant (serialized in-process by self._lock;
+                # multi-worker deployments would need BEGIN IMMEDIATE or DB sequence coordination).
                 if event.sequence_number is None:
                     max_seq_row = conn.execute(
                         "SELECT MAX(sequence_number) as max_seq FROM audit_ledger_v3 WHERE tenant_id = ?",
@@ -325,9 +327,11 @@ class SQLiteAuditLedgerRepository(AuditLedgerRepository):
         """
         if not tenant_id or not tenant_id.strip():
             return [], 0
+        # Clamp limit to [1, 100] and offset >= 0 to bound query cost.
         safe_limit = max(1, min(limit, 100))
         safe_offset = max(0, offset)
 
+        # Always start with mandatory tenant partition predicate; all values are parameterized.
         query_clauses = ["tenant_id = ?"]
         params: List[Any] = [tenant_id]
 
@@ -429,6 +433,8 @@ class SQLiteAuditLedgerRepository(AuditLedgerRepository):
             target_clauses.append("incident_id = ?")
             params.append(incident_id)
 
+        # Combine optional correlation/action/incident predicates with OR inside parentheses
+        # so tenant/workspace/session filters still apply strictly via AND.
         if target_clauses:
             query_clauses.append(f"({' OR '.join(target_clauses)})")
 

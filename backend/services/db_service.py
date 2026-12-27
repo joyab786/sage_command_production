@@ -22,6 +22,7 @@ except ModuleNotFoundError:
     from backend.governance.audit import log_security_event
     from backend.data.database_context import AccessMode, DataMode
 
+# Only relational schemes handled by the gateway adapter are permitted here.
 ALLOWED_DB_SCHEMES = {"sqlite", "postgresql", "mysql"}
 
 def validate_db_connection_uri(connection_string: str) -> None:
@@ -61,6 +62,7 @@ def ensure_valid_sqlite(path: str = DEFAULT_DB_PATH):
         conn.execute("SELECT name FROM sqlite_master LIMIT 1")
         conn.close()
     except sqlite3.DatabaseError:
+        # Removes corrupted SQLite file so subsequent opens start from a clean DB.
         print(f"[WARNING] Corrupted database detected at '{path}'. Resetting to clean state.")
         conn.close()
         try:
@@ -85,6 +87,7 @@ class DynamicDBAdapter:
 
     @property
     def manager(self):
+        # Lazy import breaks the circular dependency between db_service and connection_manager.
         if self._manager is None:
             try:
                 from services.connection_manager import db_manager
@@ -120,6 +123,7 @@ class DynamicDBAdapter:
 
     @property
     def engine(self):
+        # Deprecated property accessors fail silently to None to preserve legacy callers.
         try:
             engine, _, _ = self._ensure_default_connection()
             return engine

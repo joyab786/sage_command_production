@@ -16,6 +16,7 @@ import threading
 from typing import Dict, List, Optional, Set, Tuple
 from collections import defaultdict
 
+# Fallback import supports running either from `backend/` or the repo root.
 try:
     from core.config import MEMORY_DB_PATH
     from governance.audit import log_security_event
@@ -258,6 +259,7 @@ class PermissionRegistry:
     """Registry maintaining canonical system permissions."""
 
     def __init__(self):
+        # Index permissions by canonical ID for O(1) case-normalized lookup.
         self._permissions: Dict[str, Permission] = {
             p.permission_id: p for p in CANONICAL_PERMISSIONS
         }
@@ -421,7 +423,8 @@ class RoleRegistry:
                             )
                         """)
                     
-                    # Seed or update canonical roles
+                    # Seed missing system roles and refresh permissions/inheritance on
+                    # existing system rows without overwriting custom (non-system) roles.
                     for role in SYSTEM_ROLES:
                         row = conn.execute("SELECT role_id, is_system_role FROM roles_v3 WHERE role_id = ?", (role.role_id,)).fetchone()
                         if not row:
@@ -478,14 +481,15 @@ class RoleRegistry:
     def register_role(self, role: Role) -> Role:
         """Registers or updates a role after verifying acyclic inheritance."""
         with self._lock:
-            # Test cycle detection before applying
+            # Test cycle detection on a copy before mutating the live role cache or DB.
             test_graph = {rid: r.inherits_from[:] for rid, r in self._roles.items()}
             test_graph[role.role_id] = role.inherits_from[:]
             self._check_cycles(test_graph)
 
             self._roles[role.role_id] = role
 
-            # Persist to SQLite
+            # Persist to SQLite (note: DB write errors are currently ignored, leaving
+            # the update in memory for this process only).
             try:
                 conn = self._get_connection()
                 try:
@@ -517,6 +521,8 @@ class RoleRegistry:
 
     def _check_cycles(self, graph: Dict[str, List[str]]):
         """Graph cycle detection via DFS."""
+        # Three-color style DFS: `rec_stack` holds the active call path so hitting a
+        # node already on the stack proves a directed inheritance cycle exists.
         visited: Set[str] = set()
         rec_stack: Set[str] = set()
 
@@ -551,6 +557,8 @@ class RoleRegistry:
             effective_perms: Set[str] = set()
             perm_to_role: Dict[str, str] = {}
 
+            # Track the first role encountered that grants each normalized permission
+            # so AuthorizationDecision.matched_role stays deterministic for auditing.
             def traverse_role(rid: str, visited_roles: Set[str]):
                 if rid in visited_roles:
                     return
@@ -593,7 +601,8 @@ class ScopeMatcher:
                 f"Tenant mismatch: identity tenant '{identity.tenant_id}' cannot access resource tenant '{scope.tenant_id}'."
             )
 
-        # 2. Workspace Isolation (fail closed on empty/missing workspace when scoped)
+        # 2. Workspace Isolation (fail closed on empty/missing workspace when scoped;
+        # wildcard target '*' is rejected, while identity '*' still matches concrete workspaces)
         if scope.workspace_id is not None:
             scope_ws = scope.workspace_id.strip()
             ident_ws = (identity.workspace_id or "").strip()
@@ -610,7 +619,8 @@ class ScopeMatcher:
                     f"Workspace mismatch: identity workspace '{identity.workspace_id}' cannot access target workspace '{scope.workspace_id}'."
                 )
 
-        # 3. Plant Scope (Hierarchical containment; empty/None fails closed; target '*' denied)
+        # 3. Plant Scope (Hierarchical containment; empty/None fails closed; target '*' denied;
+        # identity assigned_plants containing '*' grants concrete plant scopes)
         if scope.plant_id is not None and str(scope.plant_id).strip():
             target_plant = str(scope.plant_id).strip()
             if target_plant == "*":
@@ -733,6 +743,8 @@ class AuthorizationService:
             # Rule 7: Privileged Operation Protection
             # Administrators and Security Admins strictly do NOT have operational write authority
             # (even when combined with another role — strict separation of duties).
+            # Note: this explicit block covers the four listed actions; execute/transaction
+            # approvals rely on those permissions not being granted to admin system roles.
             operational_actions = {"action.create", "production.propose", "setpoint.adjust", "action.approve"}
             if req_perm in operational_actions:
                 has_admin_role = any(r.upper() in {"ADMINISTRATOR", "SECURITY_ADMIN"} for r in identity.roles)
@@ -765,7 +777,7 @@ class AuthorizationService:
                     resolved_permissions=effective_perms
                 )
 
-            # Audit Logging for security visibility
+            # Audit Logging for security visibility (Rule 8 decisions; earlier denials return directly).
             log_security_event(
                 event_name="AUTHORIZATION_EVALUATION",
                 user_id=identity.user_id,

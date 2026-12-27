@@ -22,7 +22,9 @@ except ModuleNotFoundError:
     from backend.data.schemas.action_contract import Action, ActionStatus, ActionType, RiskLevel
 
 
-# Guarded Action Lifecycle State Transition Matrix (Constraint AM)
+# Guarded Action Lifecycle State Transition Matrix (Constraint AM).
+# Terminal states map to empty sets so completed/cancelled/rejected actions
+# cannot be reopened or re-executed.
 VALID_TRANSITIONS: Dict[ActionStatus, Set[ActionStatus]] = {
     ActionStatus.PROPOSED: {
         ActionStatus.VALIDATING, ActionStatus.READY, ActionStatus.AWAITING_APPROVAL,
@@ -70,6 +72,7 @@ class ActionStore:
     def __init__(self, db_path: str = MEMORY_DB_PATH):
         self._lock = threading.RLock()
         self._db_path = db_path
+        # `:memory:` needs one shared connection so tables persist across calls in tests.
         self._mem_conn = (
             sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
             if db_path == ":memory:"
@@ -95,6 +98,8 @@ class ActionStore:
         """Acquires an autocommit SQLite connection for explicit BEGIN IMMEDIATE transactions."""
         if self._mem_conn:
             return self._mem_conn
+        # isolation_level=None disables Python sqlite3 implicit transactions so
+        # BEGIN IMMEDIATE acquires the write lock up front across workers/processes.
         conn = sqlite3.connect(self._db_path, timeout=15.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
@@ -165,6 +170,8 @@ class ActionStore:
             conn = self._get_tx_connection()
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                # Check existing owner inside the write-locked transaction before upsert
+                # so cross-tenant or cross-workspace overwrites always fail closed.
                 row = conn.execute(
                     "SELECT tenant_id, workspace_id FROM actions_v3 WHERE action_id = ?",
                     (action_id,)
@@ -179,6 +186,8 @@ class ActionStore:
                             f"Cannot overwrite action '{action_id}' owned by another workspace."
                         )
 
+                # Conditional ON CONFLICT WHERE acts as a second DB-level fence against
+                # replacing a record owned by a different tenant or workspace.
                 cur = conn.execute("""
                     INSERT INTO actions_v3 (
                         action_id, tenant_id, workspace_id, session_id,
@@ -220,6 +229,7 @@ class ActionStore:
 
                 conn.execute("COMMIT")
             except Exception:
+                # Attempt rollback without masking the original ownership or SQL error.
                 try:
                     conn.execute("ROLLBACK")
                 except Exception:
@@ -315,6 +325,7 @@ class ActionStore:
         workspace_id: str = "",
     ) -> Optional[Action]:
         """Checks if an idempotency key was recorded for (tenant_id, workspace_id)."""
+        # Require all three scope parts so idempotency keys never leak across tenants or workspaces.
         norm_tenant = (tenant_id or "").strip() if isinstance(tenant_id, str) else ""
         norm_key = (idempotency_key or "").strip() if isinstance(idempotency_key, str) else ""
         norm_ws = (workspace_id or "").strip() if isinstance(workspace_id, str) else ""
@@ -419,6 +430,7 @@ class ActionStore:
         Enforces strict tenant isolation (and workspace isolation when provided)
         and guarded state transitions (Constraint AM) inside BEGIN IMMEDIATE.
         """
+        # Guard against legacy positional calls that passed ActionStatus as tenant_id.
         if isinstance(tenant_id, ActionStatus) or not isinstance(tenant_id, str) or not tenant_id.strip():
             raise ValueError("Explicit non-empty tenant_id is required for action_store.update_status().")
         if new_status is None:
@@ -460,6 +472,8 @@ class ActionStore:
                 act.status = new_status
                 payload_json = json.dumps(act.model_dump())
 
+                # Compare-and-swap on old status prevents concurrent writers from applying
+                # conflicting transitions even across separate worker processes.
                 cur = conn.execute(
                     """
                     UPDATE actions_v3

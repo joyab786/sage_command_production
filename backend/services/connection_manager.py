@@ -44,8 +44,10 @@ class DatabaseConnectionManager:
         self._engine_pool: Dict[str, Tuple[Engine, Optional[SQLDatabase], Optional[QuerySQLDatabaseTool]]] = {}
 
     def _make_key(self, tenant_id: str, workspace_id: str, session_id: str, connection_id: str) -> str:
+        # Composite pool/registry key isolating engines to a single tenant/workspace/session tuple.
         return f"{tenant_id}:{workspace_id}:{session_id}:{connection_id}"
 
+    # Legacy defaults remain on signature for backward compatibility; API routes should pass explicit identity scope.
     def create_connection(
         self,
         tenant_id: str = "tenant_default",
@@ -96,6 +98,7 @@ class DatabaseConnectionManager:
             connect_args["check_same_thread"] = False
         else:
             connect_args["connect_timeout"] = SAGE_DB_CONNECTION_TIMEOUT
+            # Pin PostgreSQL to the previously validated IP to block DNS rebinding attacks.
             if pinned_ip and ("postgresql" in connection_string or "postgres" in connection_string):
                 connect_args["hostaddr"] = pinned_ip
 
@@ -204,6 +207,7 @@ class DatabaseConnectionManager:
         """
         Validates that connection exists, belongs to caller session, and satisfies required AccessMode.
         """
+        # Enforce both read-only protection and simulation-vs-REAL separation.
         ctx, _, _, _ = self.get_connection(tenant_id, workspace_id, session_id, connection_id)
         if required_mode == AccessMode.READ_WRITE and ctx.access_mode not in (AccessMode.READ_WRITE, AccessMode.ADMIN):
             log_security_event(
@@ -261,6 +265,7 @@ class DatabaseConnectionManager:
         connection_id: str
     ) -> bool:
         """Safely closes engine pool connection and removes context from registry."""
+        # Drop from engine pool first and dispose sockets so no further queries run on teardown.
         scoped_key = self._make_key(tenant_id, workspace_id, session_id, connection_id)
         with self._lock:
             handles = self._engine_pool.pop(scoped_key, None)

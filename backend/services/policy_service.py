@@ -84,6 +84,7 @@ class PolicyConditionEvaluator:
         
         elif field == PolicyConditionCategory.RISK_LEVEL:
             # AUTHORITATIVE: Never use model_estimated_risk! Always system_risk_level!
+            # Prevents LLM-supplied risk estimates from downgrading policy gates.
             return action.system_risk_level.value if hasattr(action.system_risk_level, "value") else str(action.system_risk_level)
         
         elif field == PolicyConditionCategory.RESOURCE_TYPE:
@@ -174,6 +175,7 @@ class PolicyConditionEvaluator:
                 return False
 
             if op == PolicyOperator.EQUALS:
+                # Normalize strings case-insensitively with trimmed whitespace for stable rule matching.
                 return str(actual).strip().lower() == str(expected).strip().lower()
 
             if op == PolicyOperator.NOT_EQUALS:
@@ -199,6 +201,7 @@ class PolicyConditionEvaluator:
             ):
                 num_actual = float(actual)
                 num_expected = float(expected)
+                # Reject NaN and Infinity so malformed floats cannot accidentally satisfy thresholds.
                 if math.isnan(num_actual) or math.isnan(num_expected) or math.isinf(num_actual) or math.isinf(num_expected):
                     return False
 
@@ -234,7 +237,7 @@ class PolicyConditionEvaluator:
                 return str(actual).lower() == str(expected).lower()
 
             if op == PolicyOperator.WITHIN_TIME_WINDOW:
-                # Format: "09:00-18:00"
+                # Format: "09:00-18:00" (lexicographical HH:MM comparison on parsed ISO-8601 timestamp).
                 if isinstance(expected, str) and "-" in expected:
                     start_str, end_str = expected.split("-")
                     # Parse current hour & minute from actual (ISO-8601)
@@ -264,6 +267,7 @@ class PolicyStore:
     def __init__(self, db_path: str = MEMORY_DB_PATH):
         self._lock = threading.RLock()
         self._db_path = db_path
+        # Use one shared autocommit connection for `:memory:` so tests share schema and rows.
         self._mem_conn = (
             sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
             if db_path == ":memory:"
@@ -301,6 +305,7 @@ class PolicyStore:
 
     @staticmethod
     def _extract_scope_owner(scope: Optional[Dict[str, Any]]) -> Tuple[str, str]:
+        # Returns normalized (tenant_id, workspace_id); empty tenant indicates a global system policy.
         raw = scope if isinstance(scope, dict) else {}
         tenant = (raw.get("tenant_id") or "").strip() if isinstance(raw.get("tenant_id"), str) else ""
         workspace = (raw.get("workspace_id") or "").strip() if isinstance(raw.get("workspace_id"), str) else ""
@@ -462,6 +467,8 @@ class PolicyStore:
                         incoming_tenant,
                         incoming_ws,
                     )
+                    # WHERE scope_json = ? adds an optimistic compare-and-swap guard so
+                    # concurrent scope reassignment fails closed with rowcount != 1.
                     cur = conn.execute("""
                         UPDATE policies_v3 SET
                             name = ?,
@@ -523,6 +530,7 @@ class PolicyStore:
                 except Exception:
                     pass
                 err_msg = str(exc)
+                # Translate concurrent PK/UNIQUE race on first insert into PermissionError.
                 if "UNIQUE constraint failed" in err_msg or "PRIMARY KEY constraint failed" in err_msg:
                     raise PermissionError(
                         f"Concurrent ownership conflict while saving policy '{policy.policy_id}:{policy.policy_version}'."
@@ -604,6 +612,8 @@ class PolicyStore:
                 p_tenant, p_ws = self._extract_scope_owner(p.scope)
                 if p_tenant and tenant_id and p_tenant != tenant_id:
                     continue
+                # Global policies (empty p_ws) apply across workspaces; workspace-scoped policies
+                # are filtered when the caller passes workspace_id.
                 if p_ws and workspace_id is not None:
                     norm_ws = workspace_id.strip() if isinstance(workspace_id, str) else ""
                     if not norm_ws or p_ws != norm_ws:
@@ -1110,7 +1120,7 @@ class PolicyService:
             decisive_explanation = f"Action permitted by policy '{decisive_policy_id}': {top_rule['explanation']}"
 
         else:
-            # Fail closed: No matching active policy found
+            # Fail closed: No matching active policy found (never implicitly ALLOW).
             final_decision = PolicyEffect.HOLD
             decisive_reason_codes.append(PolicyReasonCode.NO_MATCHING_POLICY_FOUND.value)
             decisive_explanation = "No applicable policy definition matched this action. System fails closed (HOLD) pending governance review."
@@ -1187,7 +1197,7 @@ class PolicyService:
         Zero side effects.
         """
         if hypothetical_policies:
-            # Create a temporary evaluator with hypothetical policies
+            # Evaluate against an isolated in-memory store so production policy state is untouched.
             temp_store = PolicyStore(db_path=":memory:")
             for p in hypothetical_policies:
                 temp_store.save_policy(p)

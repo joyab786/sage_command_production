@@ -34,6 +34,7 @@ import uuid
 
 import jwt
 
+# Fallback import block lets modules load whether executed from `backend/` or repo root.
 try:
     from core import config as cfg
     from data.schemas.auth_session_contract import (
@@ -80,6 +81,8 @@ except ModuleNotFoundError:
 logger = logging.getLogger("sagecommand.auth_session")
 
 # Permissions that ALWAYS bypass L1 cache and read the authoritative primary DB.
+# Mutating, approval, rollback, admin, and credential operations must never rely
+# on even a short-lived cached "allowed" decision.
 SENSITIVE_PERMISSIONS: Set[str] = frozenset({
     "action.create",
     "action.approve",
@@ -112,6 +115,8 @@ REFRESH_COOKIE_NAME = "sage_refresh_token"
 CSRF_COOKIE_NAME = "sage_csrf_token"
 CSRF_HEADER_NAME = "X-CSRF-Token"
 
+# Hard upper bound so misconfiguration cannot turn the optional L1 positive
+# cache into a long-lived revocation blind spot.
 MAX_ALLOWED_CACHE_TTL_SECONDS = 5
 
 
@@ -126,8 +131,10 @@ def verify_csrf_double_submit(cookie_value: Optional[str], header_value: Optiona
         return False
     c = cookie_value.strip()
     h = header_value.strip()
+    # Reject empty or trivially short tokens before comparing digests.
     if len(c) < 16 or len(h) < 16:
         return False
+    # compare_digest avoids timing side channels when checking the header token.
     return hmac.compare_digest(c.encode("utf-8"), h.encode("utf-8"))
 
 
@@ -152,6 +159,7 @@ class BoundedPositiveCache:
     def get(self, key: Tuple[str, str, str, str, str]) -> Optional[SessionValidationResult]:
         if self._ttl_seconds <= 0:
             return None
+        # Use monotonic time so NTP/wall-clock jumps cannot extend cached grants.
         now = time.monotonic()
         with self._lock:
             entry = self._entries.get(key)
@@ -161,15 +169,18 @@ class BoundedPositiveCache:
             if now >= expires_at:
                 self._entries.pop(key, None)
                 return None
+            # Promote hit to MRU end so active sessions stay warm under eviction.
             self._entries.move_to_end(key)
             return result
 
     def set(self, key: Tuple[str, str, str, str, str], result: SessionValidationResult) -> None:
+        # Positive-only cache: denials and errors are never stored here.
         if self._ttl_seconds <= 0 or not result.allowed:
             return
         with self._lock:
             self._entries[key] = (time.monotonic() + self._ttl_seconds, result)
             self._entries.move_to_end(key)
+            # Evict least-recently-used entries once the bounded capacity is exceeded.
             while len(self._entries) > self._maxsize:
                 self._entries.popitem(last=False)
 
@@ -258,9 +269,12 @@ class WSConnectionRegistry:
             )
             if match:
                 try:
+                    # Revocation can run on a sync worker or PG listener thread, so
+                    # marshal event.set() back onto the WebSocket's own event loop.
                     h.loop.call_soon_threadsafe(h.revoke_event.set)
                     signaled += 1
                 except RuntimeError:
+                    # Event loop already closed (connection tearing down).
                     pass
         return signaled
 
@@ -297,6 +311,8 @@ class AuthSessionService:
 
     @property
     def repository(self) -> AuthSessionRepository:
+        # Lazily construct the DB repository on first use so importing this module
+        # never opens database connections or fails during test collection.
         with self._repo_lock:
             if self._repository is None:
                 db_url = cfg.SAGE_AUTH_REVOCATION_DB_URL
@@ -304,6 +320,7 @@ class AuthSessionService:
                     raise AuthStoreUnavailableError(
                         "SAGE_AUTH_REVOCATION_DB_URL is not configured."
                     )
+                # Production requires explicit pre-applied migrations; dev/test may auto-migrate.
                 auto_mig = not cfg.IS_PRODUCTION
                 self._repository = create_auth_session_repository(
                     db_url=db_url,
@@ -353,6 +370,7 @@ class AuthSessionService:
         if eff_access_ttl <= 0:
             raise ValueError("access_ttl_seconds must be positive.")
 
+        # Require an active server-side membership before creating any session.
         membership = self.repository.get_membership(user_id, tenant_id, workspace_id)
         if not membership or membership.status != MembershipStatus.ACTIVE:
             raise PermissionError("User lacks ACTIVE membership for requested tenant/workspace.")
@@ -361,8 +379,11 @@ class AuthSessionService:
         access_jti = f"jti_{uuid.uuid4().hex}"
         access_exp_dt = now_dt + timedelta(seconds=eff_access_ttl)
         sess_exp_dt = now_dt + timedelta(seconds=max(eff_access_ttl, session_ttl_seconds))
+        # Idle timeout is clamped between the access token TTL and absolute session TTL.
         idle_exp_dt = now_dt + timedelta(seconds=max(eff_access_ttl, min(idle_ttl_seconds, session_ttl_seconds)))
 
+        # Persist session metadata and issued jti before signing the JWT so every
+        # accepted token already has an authoritative row in the revocation store.
         self.repository.create_session(
             session_id=session_id,
             user_id=user_id,
@@ -378,6 +399,8 @@ class AuthSessionService:
 
         raw_refresh: Optional[str] = None
         if include_refresh_token:
+            # Store only the SHA-256 digest of the opaque refresh secret; the raw
+            # token is returned once to the caller.
             raw_refresh = secrets.token_urlsafe(48)
             refresh_id = f"rt_{uuid.uuid4().hex}"
             family_id = f"fam_{uuid.uuid4().hex}"
@@ -447,11 +470,13 @@ class AuthSessionService:
         if not membership or membership.status != MembershipStatus.ACTIVE:
             raise PermissionError("User lacks ACTIVE membership in requested tenant/workspace.")
 
-        # Register session tied to server authority (re-use external_session_id if absent, else mint server sid)
+        # Register session tied to server authority (reuse existing verified sid if present,
+        # otherwise fall through to issue_session_tokens() which mints a fresh server sid and jti).
         clean_ext_sid = (external_session_id or "").strip()
         session_id = clean_ext_sid if clean_ext_sid else f"sess_{uuid.uuid4().hex}"
         existing = self.repository.get_session(session_id)
         if existing is not None:
+            # Block cross-user, cross-tenant, or cross-workspace hijacking via colliding session IDs.
             if existing.user_id != user_id or existing.tenant_id != tenant_id or existing.workspace_id != workspace_id:
                 raise PermissionError("Session identifier collision across identity/scope boundary.")
             if existing.status.value != "ACTIVE":
@@ -501,6 +526,9 @@ class AuthSessionService:
                 "expires_at": access_exp_dt.isoformat(),
             }
 
+        # Note: when no existing server session matches, this delegates to
+        # issue_session_tokens(), which mints new server-authoritative sid and jti
+        # rather than reusing the caller-supplied external_session_id/access_jti.
         eff_ttl = min(
             max(60, int((ensure_utc(token_exp) - now_dt).total_seconds())),
             int(self.max_access_ttl_seconds),
@@ -545,6 +573,7 @@ class AuthSessionService:
             if cached is not None:
                 return cached
 
+        # Authoritative check against DB; AuthStoreUnavailableError propagates fail-closed.
         result = self.repository.verify_active_access(
             jti=jti,
             session_id=session_id,
@@ -557,6 +586,7 @@ class AuthSessionService:
         if result.allowed and not bypass_cache:
             self.cache.set(cache_key, result)
         elif not result.allowed:
+            # Immediately drop any stale cached grant for this token on denial.
             self.cache.evict_by_event("jti", str(jti or ""))
         return result
 
@@ -577,6 +607,8 @@ class AuthSessionService:
     ) -> bool:
         retain_until = None
         if jti and token_exp is not None:
+            # Keep the tombstone past token expiry by clock_skew_grace_seconds so
+            # slightly skewed nodes still reject the logged-out JWT.
             retain_until = ensure_utc(token_exp) + timedelta(seconds=self.clock_skew_grace_seconds)
         token_sha = hash_secret_sha256(raw_access_token) if raw_access_token else None
 
@@ -592,6 +624,7 @@ class AuthSessionService:
             token_sha256=token_sha,
             now_utc=now_utc,
         )
+        # After DB commit, evict local L1 entries and wake open WebSockets for disconnect.
         self.cache.evict_by_event("session", session_id)
         if jti:
             self.cache.evict_by_event("jti", jti)
@@ -718,6 +751,8 @@ class AuthSessionService:
         new_rt_exp = now_dt + timedelta(seconds=refresh_ttl_seconds)
 
         try:
+            # Atomically consume the old refresh token hash and store the replacement.
+            # If the old token was already used, the repository revokes the whole family.
             session_id, family_id, _ = self.repository.rotate_refresh_token_atomic(
                 old_token_sha256=old_sha,
                 new_token_id=new_rt_id,
@@ -787,6 +822,8 @@ class AuthSessionService:
         published_ids: List[int] = []
         for rec in pending:
             try:
+                # Forward transactional auth events into the audit ledger; individual
+                # failures increment attempt counters so remaining rows still drain.
                 audit_ledger.record_security_event_bridge(
                     event_name=rec.event_type,
                     details={
@@ -832,6 +869,7 @@ class AuthSessionService:
                     self.drain_outbox_once(limit=100)
                 except Exception as exc:
                     logger.warning("Auth outbox worker error: %s", type(exc).__name__)
+                # Run expired-record cleanup every 5 minutes without blocking outbox draining.
                 if time.monotonic() - last_sweep >= 300.0:
                     try:
                         self.run_cleanup_once(batch_size=1000)
@@ -844,6 +882,7 @@ class AuthSessionService:
         t_maint.start()
         self._threads.append(t_maint)
 
+        # Cross-worker invalidation listener is PostgreSQL-only (SQLite has no LISTEN/NOTIFY).
         if cfg.SAGE_AUTH_REVOCATION_DB_URL.startswith(("postgresql", "postgres://")):
             t_listen = threading.Thread(target=self._pg_listen_loop, name="auth-pg-notify-listener", daemon=True)
             t_listen.start()
@@ -872,6 +911,7 @@ class AuthSessionService:
                 self.ws_registry.notify_revoked("all", "")
                 backoff = 1.0
 
+                # Wait up to 2s so shutdown stays responsive without busy-spinning.
                 while not self._stop_event.is_set():
                     ready, _, _ = select.select([conn], [], [], 2.0)
                     if ready:
@@ -883,11 +923,13 @@ class AuthSessionService:
                                 kind = str(msg.get("kind", "all"))
                                 entity_id = str(msg.get("id", ""))
                             except Exception:
+                                # Malformed notification payload falls back to a full flush.
                                 kind, entity_id = "all", ""
                             self.cache.evict_by_event(kind, entity_id)
                             self.ws_registry.notify_revoked(kind, entity_id)
             except Exception as exc:
                 logger.warning("PG auth LISTEN disconnected (%s); reconnecting in %.1fs", type(exc).__name__, backoff)
+                # Flush positive cache whenever invalidation channel drops, then backoff.
                 self.cache.clear()
                 self._stop_event.wait(backoff)
                 backoff = min(backoff * 2.0, 30.0)
