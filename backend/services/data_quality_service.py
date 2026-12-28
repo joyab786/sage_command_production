@@ -161,11 +161,66 @@ class DataQualityService:
                 workspace_id=identity.workspace_id,
                 identity=identity,
             )
-            dt_state = dt_entity.current_state if dt_entity else None
+            # Support both legacy current_state dicts and current TwinEntity.properties lists.
+            dt_state = getattr(dt_entity, "current_state", None) if dt_entity else None
             if dt_state:
                 results.extend(self._evaluate_freshness(e, dt_state))
                 results.extend(self._evaluate_validity(e, dt_state))
                 results.extend(self._evaluate_provenance(e, dt_state))
+            elif dt_entity and getattr(dt_entity, "properties", None):
+                entity_freshness = str(getattr(getattr(dt_entity, "freshness", None), "value", getattr(dt_entity, "freshness", "UNKNOWN"))).upper()
+                if entity_freshness == "EXPIRED":
+                    results.append(QualityResult(
+                        rule_id="sys_fresh_001", rule_version=1, dimension=QualityDimension.FRESHNESS,
+                        status=QualityStatus.FAIL, severity=QualitySeverity.HIGH,
+                        entity_id=e.entity_id,
+                        evidence=f"Twin state is EXPIRED (observed {dt_entity.observed_at})", source="DigitalTwin"
+                    ))
+                elif entity_freshness == "STALE":
+                    results.append(QualityResult(
+                        rule_id="sys_fresh_001", rule_version=1, dimension=QualityDimension.FRESHNESS,
+                        status=QualityStatus.WARN, severity=QualitySeverity.MEDIUM,
+                        entity_id=e.entity_id,
+                        evidence=f"Twin state is STALE (observed {dt_entity.observed_at})", source="DigitalTwin"
+                    ))
+                else:
+                    results.append(QualityResult(
+                        rule_id="sys_fresh_001", rule_version=1, dimension=QualityDimension.FRESHNESS,
+                        status=QualityStatus.PASS, severity=QualitySeverity.INFO,
+                        entity_id=e.entity_id, evidence="All state is fresh", source="DigitalTwin"
+                    ))
+
+                invalid_props = [p for p in dt_entity.properties if str(getattr(getattr(p, "value_type", None), "value", getattr(p, "value_type", "UNKNOWN"))).upper() == "UNKNOWN"]
+                if invalid_props:
+                    for p in invalid_props:
+                        results.append(QualityResult(
+                            rule_id="sys_valid_001", rule_version=1, dimension=QualityDimension.VALIDITY,
+                            status=QualityStatus.FAIL, severity=QualitySeverity.HIGH,
+                            entity_id=e.entity_id, field=p.property_name,
+                            evidence=f"State {p.property_name} has unknown type / invalid state", source="DigitalTwin"
+                        ))
+                else:
+                    results.append(QualityResult(
+                        rule_id="sys_valid_001", rule_version=1, dimension=QualityDimension.VALIDITY,
+                        status=QualityStatus.PASS, severity=QualitySeverity.INFO,
+                        entity_id=e.entity_id, evidence="All state values valid", source="DigitalTwin"
+                    ))
+
+                missing_prov = [p for p in dt_entity.properties if not getattr(p, "source_id", None)]
+                if missing_prov:
+                    for p in missing_prov:
+                        results.append(QualityResult(
+                            rule_id="sys_prov_001", rule_version=1, dimension=QualityDimension.PROVENANCE,
+                            status=QualityStatus.WARN, severity=QualitySeverity.MEDIUM,
+                            entity_id=e.entity_id, field=p.property_name,
+                            evidence=f"State {p.property_name} is missing source_id", source="DigitalTwin"
+                        ))
+                else:
+                    results.append(QualityResult(
+                        rule_id="sys_prov_001", rule_version=1, dimension=QualityDimension.PROVENANCE,
+                        status=QualityStatus.PASS, severity=QualitySeverity.INFO,
+                        entity_id=e.entity_id, evidence="All state has provenance", source="DigitalTwin"
+                    ))
             
             # Knowledge Graph
             kg_facts = self._kg_svc.get_neighbors(e.entity_id, identity)

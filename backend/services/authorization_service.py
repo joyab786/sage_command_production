@@ -159,6 +159,22 @@ CANONICAL_PERMISSIONS: List[Permission] = [
     Permission(permission_id="supplier_risk.history", resource="supplier_risk", action="history", description="View historical supplier risk assessments"),
     Permission(permission_id="supplier_risk.admin", resource="supplier_risk", action="admin", description="Administrative authority over supplier risk settings", is_sensitive=True),
 
+    # Anomaly Detection Foundation (Prompt 15)
+    Permission(permission_id="anomaly.read", resource="anomaly", action="read", description="View detected anomalies and statistical baselines"),
+    Permission(permission_id="anomaly.detect", resource="anomaly", action="detect", description="Trigger deterministic anomaly detection runs"),
+
+    # SLA / Customer Risk Intelligence Foundation (Prompt 24)
+    Permission(permission_id="sla_customer_risk.read", resource="sla_customer_risk", action="read", description="View SLA and customer risk assessments"),
+    Permission(permission_id="sla_customer_risk.analyze", resource="sla_customer_risk", action="analyze", description="Trigger deterministic SLA and customer risk analysis"),
+
+    # Financial Impact Intelligence Foundation (Prompt 25)
+    Permission(permission_id="financial_impact.read", resource="financial_impact", action="read", description="View financial impact assessments and summaries"),
+    Permission(permission_id="financial_impact.analyze", resource="financial_impact", action="analyze", description="Trigger deterministic financial impact analysis"),
+
+    # Sustainability Intelligence Foundation (Prompt 26)
+    Permission(permission_id="sustainability.read", resource="sustainability", action="read", description="View sustainability assessments, scenarios, and summaries"),
+    Permission(permission_id="sustainability.analyze", resource="sustainability", action="analyze", description="Trigger deterministic sustainability and emissions analysis"),
+
     # Multimodal Sensor Fusion Intelligence Foundation (Prompt 27)
     Permission(permission_id="sensor_fusion.read", resource="sensor_fusion", action="read", description="View multimodal sensor fusion assessments, correlations, and sensor reliability"),
     Permission(permission_id="sensor_fusion.analyze", resource="sensor_fusion", action="analyze", description="Trigger deterministic multimodal sensor fusion analysis"),
@@ -283,7 +299,7 @@ SYSTEM_ROLES: List[Role] = [
         role_id="VIEWER",
         name="Viewer",
         scope_type=RoleScopeType.SYSTEM,
-        permissions=["telemetry.read", "database.read", "action.read", "policy.read", "transaction.read", "ontology.read", "knowledge_graph.read", "digital_twin.read", "data_quality.read", "incidents.read", "rca.read", "blast_radius.read", "predictive_maintenance.read", "demand_forecasting.read", "supplier_risk.read", "sensor_fusion.read", "what_if_simulation.read", "optimization.read", "decision_engine.read", "evidence_explainability.read", "confidence_uncertainty.read", "sop_rag.read", "memory.read", "mission.read", "mission.verification.read", "events.read", "events.dispatch.read", "autonomy.read", "learning.prediction.read", "learning.outcome.read", "learning.evaluation.read", "session.read", "session.revoke"],
+        permissions=["telemetry.read", "database.read", "action.read", "policy.read", "transaction.read", "ontology.read", "knowledge_graph.read", "digital_twin.read", "data_quality.read", "anomaly.read", "incidents.read", "rca.read", "blast_radius.read", "predictive_maintenance.read", "demand_forecasting.read", "supplier_risk.read", "sla_customer_risk.read", "financial_impact.read", "sustainability.read", "sensor_fusion.read", "what_if_simulation.read", "optimization.read", "decision_engine.read", "evidence_explainability.read", "confidence_uncertainty.read", "sop_rag.read", "memory.read", "mission.read", "mission.verification.read", "events.read", "events.dispatch.read", "autonomy.read", "learning.prediction.read", "learning.outcome.read", "learning.evaluation.read", "session.read", "session.revoke"],
         inherits_from=[],
         description="Read-only observer access to telemetry, action states, and policy rules.",
         is_system_role=True
@@ -292,7 +308,7 @@ SYSTEM_ROLES: List[Role] = [
         role_id="ANALYST",
         name="Analyst",
         scope_type=RoleScopeType.SYSTEM,
-        permissions=["sql.analyze", "action.simulate", "transaction.validate", "digital_twin.scenario", "data_quality.assess", "predictive_maintenance.analyze", "demand_forecasting.analyze", "demand_forecasting.evaluate", "supplier_risk.analyze", "supplier_risk.history", "sensor_fusion.analyze", "sensor_fusion.evaluate", "what_if_simulation.analyze", "what_if_simulation.evaluate", "optimization.analyze", "optimization.evaluate", "decision_engine.evaluate", "evidence_explainability.explain", "evidence_explainability.validate", "confidence_uncertainty.assess", "confidence_uncertainty.validate", "sop_rag.query", "mission.validate", "mission.verification.request", "autonomy.evaluate", "learning.evaluation.evaluate"],
+        permissions=["sql.analyze", "action.simulate", "transaction.validate", "digital_twin.scenario", "data_quality.assess", "anomaly.detect", "predictive_maintenance.analyze", "demand_forecasting.analyze", "demand_forecasting.evaluate", "supplier_risk.analyze", "supplier_risk.history", "sla_customer_risk.analyze", "financial_impact.analyze", "sustainability.analyze", "sensor_fusion.analyze", "sensor_fusion.evaluate", "what_if_simulation.analyze", "what_if_simulation.evaluate", "optimization.analyze", "optimization.evaluate", "decision_engine.evaluate", "evidence_explainability.explain", "evidence_explainability.validate", "confidence_uncertainty.assess", "confidence_uncertainty.validate", "sop_rag.query", "mission.validate", "mission.verification.request", "autonomy.evaluate", "learning.evaluation.evaluate"],
         inherits_from=["VIEWER"],
         description="Analytical access including query analysis, simulation preview, and data exploration.",
         is_system_role=True

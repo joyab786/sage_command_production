@@ -21,9 +21,21 @@ class VisionFindingPayload(BaseModel):
 
 
 def discovery_agent_node(state: SageOSState) -> Dict[str, Any]:
-    """OBSERVE & DETECT STAGE: Scans industrial database for anomalies."""
+    """OBSERVE & DETECT STAGE: Scans the session-scoped industrial database for anomalies."""
     print(" [Discovery] Scanning industrial database...")
-    report = check_live_inventory.invoke({})
+    tenant_id = state.get("tenant_id")
+    workspace_id = state.get("workspace_id")
+    session_id = state.get("session_id")
+    connection_id = state.get("connection_id") or "sqlite_main"
+    if not tenant_id or not workspace_id or not session_id:
+        report = "Inventory scan failed: Missing authenticated tenant/workspace/session scope."
+    else:
+        report = check_live_inventory.invoke({
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "session_id": session_id,
+            "connection_id": connection_id,
+        })
     anomaly = {"type": "Low Stock Anomaly", "details": report}
     return {
         "anomaly_details": anomaly,

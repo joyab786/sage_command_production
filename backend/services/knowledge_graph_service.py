@@ -811,20 +811,45 @@ class KnowledgeGraphService:
         Does NOT execute any operational database writes.
         """
         tenant_id = identity.tenant_id
-        if not os.path.exists(self.datacore_db_path):
+        target_db_path = self.datacore_db_path
+        # Prefer caller's session-scoped SQLite connection when mounted via /upload-db or /connect-live-db.
+        if identity.session_id:
+            try:
+                try:
+                    from services.connection_manager import db_manager
+                except ModuleNotFoundError:
+                    from backend.services.connection_manager import db_manager
+                _, eng, _, _ = db_manager.get_connection(
+                    identity.tenant_id,
+                    identity.workspace_id,
+                    identity.session_id,
+                    "sqlite_main",
+                )
+                if eng is not None and eng.url.drivername.startswith("sqlite") and eng.url.database:
+                    target_db_path = eng.url.database
+            except Exception:
+                pass
+
+        if not os.path.exists(target_db_path):
             return ProjectionSyncResponse(
                 success=True,
                 facts_ingested=0,
                 source_records_inspected=0,
-                message=f"Datacore database '{self.datacore_db_path}' not found; projection skipped."
+                message=f"Datacore database '{target_db_path}' not found; projection skipped."
             )
 
         # Strictly READ_ONLY SQLite connection
-        conn = sqlite3.connect(f"file:{self.datacore_db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"file:{target_db_path}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         try:
             cursor = conn.cursor()
-            cursor.execute("SELECT id, item_name, quantity, reorder_threshold, unit_price FROM inventory")
+            cols = {r[1] for r in cursor.execute("PRAGMA table_info(inventory)").fetchall()}
+            if not cols:
+                raise sqlite3.OperationalError("no such table: inventory")
+            id_col = "id" if "id" in cols else "rowid"
+            name_col = "item_name" if "item_name" in cols else "sku"
+            reorder_col = "reorder_threshold" if "reorder_threshold" in cols else "reorder_point"
+            cursor.execute(f"SELECT {id_col} AS row_id, {name_col} AS item_name, quantity, {reorder_col} AS reorder_threshold FROM inventory")
             rows = cursor.fetchall()
         except sqlite3.OperationalError as op_err:
             return ProjectionSyncResponse(
@@ -838,6 +863,11 @@ class KnowledgeGraphService:
 
         ingested_count = 0
         now_str = datetime.now(timezone.utc).isoformat()
+        target_plant = (
+            identity.assigned_plants[0]
+            if identity.assigned_plants
+            else ""
+        )
 
         for row in rows:
             item_name = row["item_name"]
@@ -855,14 +885,21 @@ class KnowledgeGraphService:
             matching = [e for e in entities if e.canonical_name.lower() == canonical_name.lower() or e.display_name.lower() == item_name.lower()]
 
             if not matching:
+                if not target_plant:
+                    return ProjectionSyncResponse(
+                        success=False,
+                        facts_ingested=ingested_count,
+                        source_records_inspected=len(rows),
+                        message="Authorized plant scope required to create inventory ontology entities."
+                    )
                 # Create corresponding canonical ontology entity if permissible
                 ent = self.ontology_svc.create_entity(
                     identity=identity,
                     entity_type=EntityType.INVENTORY_ITEM,
                     canonical_name=canonical_name,
                     display_name=item_name,
-                    plant_id="plant_mumbai",
-                    attributes={"source_table": "inventory", "source_row_id": row["id"]}
+                    plant_id=target_plant,
+                    attributes={"source_table": "inventory", "source_row_id": row["row_id"]}
                 )
             else:
                 ent = matching[0]

@@ -325,7 +325,44 @@ class DigitalTwinService:
             "conflict_state": conflict_state,
         }
 
-        # Persist current state + version history atomically
+        # Validate enums and build response models BEFORE persisting so invalid
+        # values (e.g. unsupported value_type) fail closed with zero partial DB writes.
+        try:
+            twin_props = [TwinStateProperty(
+                property_name=p["property_name"],
+                value_type=TwinPropertyValueType(p.get("value_type", "STRING")),
+                value=p["value"],
+                unit=p.get("unit"),
+                classification=TwinStateClassification(classification),
+                confidence=TwinConfidence(confidence),
+                source_type=FactSourceType(source_type),
+                source_id=source_id,
+                observed_at=observed_at,
+                effective_at=effective_at,
+                recorded_at=now,
+                metadata=p.get("metadata", {}),
+            ) for p in prop_list]
+
+            twin = TwinEntity(
+                twin_id=twin_id,
+                entity_id=entity_id,
+                tenant_id=norm_tenant,
+                workspace_id=norm_ws,
+                plant_id=plant_id,
+                entity_type=EntityType(entity_type),
+                properties=twin_props,
+                state_version=new_version,
+                observed_at=observed_at,
+                effective_at=effective_at,
+                recorded_at=now,
+                freshness=FreshnessState(freshness),
+                conflict_state=TwinConflictState(conflict_state),
+                metadata=metadata or {},
+            )
+        except Exception as validation_err:
+            return False, str(validation_err), None
+
+        # Persist current state + version history atomically (only after full validation)
         self.repo.upsert_twin_state(
             twin_id=twin_id,
             entity_id=entity_id,
@@ -342,39 +379,6 @@ class DigitalTwinService:
             metadata=metadata or {},
             properties=prop_list,
             version_record=version_record,
-        )
-
-        # Build response
-        twin_props = [TwinStateProperty(
-            property_name=p["property_name"],
-            value_type=TwinPropertyValueType(p.get("value_type", "STRING")),
-            value=p["value"],
-            unit=p.get("unit"),
-            classification=TwinStateClassification(classification),
-            confidence=TwinConfidence(confidence),
-            source_type=FactSourceType(source_type),
-            source_id=source_id,
-            observed_at=observed_at,
-            effective_at=effective_at,
-            recorded_at=now,
-            metadata=p.get("metadata", {}),
-        ) for p in prop_list]
-
-        twin = TwinEntity(
-            twin_id=twin_id,
-            entity_id=entity_id,
-            tenant_id=norm_tenant,
-            workspace_id=norm_ws,
-            plant_id=plant_id,
-            entity_type=EntityType(entity_type),
-            properties=twin_props,
-            state_version=new_version,
-            observed_at=observed_at,
-            effective_at=effective_at,
-            recorded_at=now,
-            freshness=FreshnessState(freshness),
-            conflict_state=TwinConflictState(conflict_state),
-            metadata=metadata or {},
         )
 
         logger.info(f"Twin state ingested: entity={entity_id} version={new_version} classification={classification}")

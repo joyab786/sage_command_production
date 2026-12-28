@@ -405,7 +405,13 @@ async def websocket_endpoint(websocket: WebSocket):
                 }))
                 try:
                     scan_config = {"configurable": {"thread_id": f"scan-{thread_id}"}}
-                    input_state = {"messages": []}
+                    input_state = {
+                        "messages": [],
+                        "tenant_id": identity.tenant_id,
+                        "workspace_id": active_workspace,
+                        "session_id": identity.session_id,
+                        "connection_id": "sqlite_main",
+                    }
                     
                     # Stream LangGraph node updates in real-time
                     def _stream_graph():
